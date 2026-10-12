@@ -41,3 +41,7 @@ The addon creates `wallet_ah_schema`, `wallet_ah_listings`, `wallet_ah_claims`, 
 ## Build
 
 Build Wallet first, then run this project's Gradle build. By default, the build scripts find Wallet in sibling `../Wallet`. Set `WALLET_PROJECT_DIR` to the Wallet project path when it lives elsewhere, such as `~/Projects/Wallet`. The scripts compile against the matching Wallet jar in `versions/<target>/build/libs`. The addon jar does not bundle Wallet.
+
+## DeceasedCraft deployment
+
+The Forge 1.20.1 build is live on DC since 2026-10-12 with Wallet alpha.2 and WalletPlots alpha.1. The deployed add-on jar has SHA-256 `cc9bf9d5afe28af4417519493637e874ea616585cc20f51e4fd5c1a8ebe08e6e` and uses Wallet's `s6_wallet` database. The pre-addon SQL backup is `/var/tmp/dc-wallet-auction-20261012/s6_wallet_before_ah.sql` on the DC host. A staging fake-player transaction tested escrow, purchase, claims, and cancellation. A real player still needs to verify the preview confirmation token and chat interface.
