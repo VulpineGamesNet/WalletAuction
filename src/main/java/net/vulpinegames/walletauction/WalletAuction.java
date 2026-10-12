@@ -1,0 +1,78 @@
+package net.vulpinegames.walletauction;
+
+import java.nio.file.Path;
+import net.minecraft.server.MinecraftServer;
+import net.vulpinegames.wallet.api.WalletApi;
+import net.vulpinegames.walletauction.command.AuctionCommands;
+import net.vulpinegames.walletauction.db.AuctionStore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public final class WalletAuction {
+	public static final String MOD_ID = /*$ mod_id*/ "walletauction";
+	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
+	private static final AuctionStore STORE = new AuctionStore();
+	private static AuctionConfig config;
+	private static Path configDir;
+	private static long readyGeneration = -1;
+	private static int ticks;
+
+	private WalletAuction() {}
+
+	public static void onInitialize() {
+		LOGGER.info("[WalletAuction] Initializing");
+	}
+
+	public static void onServerStarted(MinecraftServer server, Path dir) {
+		configDir = dir;
+		config = AuctionConfig.load(dir);
+		readyGeneration = -1;
+		ensureReady();
+	}
+
+	public static void onServerStopping(MinecraftServer server) {
+		AuctionCommands.clearPreviews();
+		readyGeneration = -1;
+		config = null;
+		configDir = null;
+		ticks = 0;
+	}
+
+	public static synchronized boolean ensureReady() {
+		if (config == null || !WalletApi.isAvailable()) return false;
+		long generation = WalletApi.databaseGeneration();
+		if (readyGeneration == generation) return true;
+		if (!STORE.migrate()) return false;
+		if (!STORE.quarantineInterrupted()) return false;
+		readyGeneration = generation;
+		LOGGER.info("[WalletAuction] Ready on Wallet database generation {}", generation);
+		return true;
+	}
+
+	public static void onServerTick() {
+		if (++ticks < 1200) return;
+		ticks = 0;
+		if (!ensureReady()) return;
+		try {
+			STORE.expireBatch(System.currentTimeMillis(), 20);
+		} catch (Exception e) {
+			LOGGER.error("[WalletAuction] Expiry sweep failed: {}", e.toString());
+		}
+	}
+
+	public static boolean reloadConfig() {
+		if (configDir == null) return false;
+		AuctionConfig next = AuctionConfig.load(configDir);
+		if (next == null) return false;
+		config = next;
+		return true;
+	}
+
+	public static AuctionStore store() {
+		return STORE;
+	}
+
+	public static AuctionConfig config() {
+		return config;
+	}
+}

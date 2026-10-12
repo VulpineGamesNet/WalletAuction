@@ -1,0 +1,35 @@
+loomx.loom_version="1.16-SNAPSHOT"
+
+mod.id = "walletauction"
+mod.name = "WalletAuction"
+mod.group = "net.vulpinegames"
+mod.version = "0.1.0"
+mod.channel_tag = "-alpha.1"
+mod.description = "Player auction house for the Wallet economy mod."
+mod.authors = ["VulpineGames"]
+mod.contributors = []
+mod.inception_year = "2026"
+mod.license.name = "MIT"
+mod.license.url = "https://opensource.org/licenses/MIT"
+mod.license.dist = "repo"
+mod.environment = "client_and_server"
+mod.sources_url = "https://github.com/VulpineGamesNet/WalletAuction"
+mod.homepage_url = "https://github.com/VulpineGamesNet/WalletAuction"
+mod.issues_url = "https://github.com/VulpineGamesNet/WalletAuction/issues"
+
+[[mod.pom.developers]]
+id = "vulpinegames"
+name = "VulpineGames"
+url = "https://github.com/VulpineGamesNet"
+
+[forge]
+
+[forge."1.20.1"]
+deps.minecraft = "1.20.1"
+deps.forge = "47.4.0"
+
+[neoforge]
+
+[neoforge."1.21.1"]
+deps.minecraft = "1.21.1"
+deps.neoforge = "21.1.213"
