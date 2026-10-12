@@ -85,8 +85,9 @@ tasks.named("createMinecraftArtifacts") {
 // Compile against the sibling Wallet build for this exact target.
 dependencies {
 	val walletDir = providers.environmentVariable("WALLET_PROJECT_DIR").orElse("${rootDir}/../Wallet").get()
-	compileOnly(fileTree("${walletDir}/versions/${sc.current.project}/build/libs") {
+	val walletJar = fileTree("${walletDir}/versions/${sc.current.project}/build/libs") {
 		include("wallet-*+*.jar")
 		exclude("*sources*", "*javadoc*")
-	})
+	}.files.maxByOrNull { it.name } ?: error("Build the matching Wallet jar first")
+	compileOnly(files(walletJar))
 }

@@ -2,9 +2,10 @@ package net.vulpinegames.walletauction;
 
 import java.nio.file.Path;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.vulpinegames.wallet.api.WalletApi;
-import net.vulpinegames.walletauction.command.AuctionCommands;
 import net.vulpinegames.walletauction.db.AuctionStore;
+import net.vulpinegames.walletauction.gui.AuctionMenu;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -14,6 +15,7 @@ public final class WalletAuction {
 	private static final AuctionStore STORE = new AuctionStore();
 	private static AuctionConfig config;
 	private static Path configDir;
+	private static MinecraftServer runningServer;
 	private static long readyGeneration = -1;
 	private static int ticks;
 
@@ -24,6 +26,7 @@ public final class WalletAuction {
 	}
 
 	public static void onServerStarted(MinecraftServer server, Path dir) {
+		runningServer = server;
 		configDir = dir;
 		config = AuctionConfig.load(dir);
 		readyGeneration = -1;
@@ -31,10 +34,11 @@ public final class WalletAuction {
 	}
 
 	public static void onServerStopping(MinecraftServer server) {
-		AuctionCommands.clearPreviews();
+		AuctionActions.clearPreviews();
 		readyGeneration = -1;
 		config = null;
 		configDir = null;
+		runningServer = null;
 		ticks = 0;
 	}
 
@@ -50,11 +54,18 @@ public final class WalletAuction {
 	}
 
 	public static void onServerTick() {
-		if (++ticks < 1200) return;
+		if (config == null) return;
+		if (++ticks % config.guiRefreshTicks == 0 && runningServer != null && ensureReady()) {
+			for (ServerPlayer player : runningServer.getPlayerList().getPlayers()) {
+				if (player.containerMenu instanceof AuctionMenu menu) menu.refresh();
+			}
+		}
+		if (ticks < 1200) return;
 		ticks = 0;
 		if (!ensureReady()) return;
 		try {
 			STORE.expireBatch(System.currentTimeMillis(), 20);
+			if (runningServer != null) STORE.backfillSearchNames(runningServer, 20);
 		} catch (Exception e) {
 			LOGGER.error("[WalletAuction] Expiry sweep failed: {}", e.toString());
 		}
