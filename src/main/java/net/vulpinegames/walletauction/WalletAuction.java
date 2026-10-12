@@ -34,7 +34,7 @@ public final class WalletAuction {
 	}
 
 	public static void onServerStopping(MinecraftServer server) {
-		AuctionActions.clearPreviews();
+		AuctionActions.clearDeliveryWarnings();
 		readyGeneration = -1;
 		config = null;
 		configDir = null;
@@ -57,6 +57,7 @@ public final class WalletAuction {
 		if (config == null) return;
 		if (++ticks % config.guiRefreshTicks == 0 && runningServer != null && ensureReady()) {
 			for (ServerPlayer player : runningServer.getPlayerList().getPlayers()) {
+				AuctionActions.deliverPending(player, 4);
 				if (player.containerMenu instanceof AuctionMenu menu) menu.refresh();
 			}
 		}
@@ -65,7 +66,6 @@ public final class WalletAuction {
 		if (!ensureReady()) return;
 		try {
 			STORE.expireBatch(System.currentTimeMillis(), 20);
-			if (runningServer != null) STORE.backfillSearchNames(runningServer, 20);
 		} catch (Exception e) {
 			LOGGER.error("[WalletAuction] Expiry sweep failed: {}", e.toString());
 		}

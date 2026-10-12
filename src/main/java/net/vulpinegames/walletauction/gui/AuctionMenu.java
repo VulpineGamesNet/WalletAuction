@@ -25,43 +25,33 @@ import net.vulpinegames.walletauction.db.AuctionStore;
 import net.vulpinegames.walletauction.item.ItemCodec;
 
 public final class AuctionMenu extends AbstractContainerMenu {
-	private enum View { BROWSE, MINE, CLAIMS, LISTING, CLAIM, SELL_PRICE, SELL_CONFIRM }
+	private enum View { BROWSE, MINE, LISTING }
 	private static final int TOP_SLOTS = 54;
-	private static final int MAX_SEARCH = 64;
 	private static final int MAX_ICON_PAYLOAD = 16_384;
 	private final SimpleContainer display = new SimpleContainer(TOP_SLOTS);
 	private final ServerPlayer owner;
 	private final Map<Integer, Long> targets = new HashMap<>();
 	private final Map<Long, ItemStack> listingIcons = new HashMap<>();
-	private final Map<Long, ItemStack> claimIcons = new HashMap<>();
 	private View view = View.BROWSE;
 	private View returnView = View.BROWSE;
 	private AuctionStore.Sort sort = AuctionStore.Sort.NEWEST;
-	private String search;
-	private String priceDigits = "";
-	private String previewToken;
 	private int page = 1;
-	private int sellCount;
 	private long selectedId;
 	private boolean hasNext;
 
-	public static void open(ServerPlayer player, String search) {
+	public static void open(ServerPlayer player) {
 		if (!WalletAuction.ensureReady()) {
 			tell(player, "Auction house is unavailable.");
 			return;
 		}
-		String term = search.strip();
-		if (term.length() > MAX_SEARCH) term = term.substring(0, MAX_SEARCH);
-		String finalTerm = term;
 		player.openMenu(new SimpleMenuProvider(
-			(id, inventory, ignored) -> new AuctionMenu(id, inventory, player, finalTerm),
+			(id, inventory, ignored) -> new AuctionMenu(id, inventory, player),
 			Component.literal("Wallet Auction House")));
 	}
 
-	private AuctionMenu(int id, Inventory inventory, ServerPlayer player, String search) {
+	private AuctionMenu(int id, Inventory inventory, ServerPlayer player) {
 		super(MenuType.GENERIC_9x6, id);
 		owner = player;
-		this.search = search;
 		for (int row = 0; row < 6; row++) {
 			for (int col = 0; col < 9; col++) {
 				int slot = col + row * 9;
@@ -107,14 +97,13 @@ public final class AuctionMenu extends AbstractContainerMenu {
 			tell(owner, "Put down the item on your cursor before using the auction menu.");
 			return;
 		}
-		handle(slot);
+		if (view == View.LISTING) handleListing(slot);
+		else handleGrid(slot);
 	}
 
 	@Override
 	public void removed(Player player) {
-		if (previewToken != null) AuctionActions.discardPreview(owner.getUUID(), previewToken);
 		listingIcons.clear();
-		claimIcons.clear();
 		super.removed(player);
 	}
 
@@ -122,46 +111,31 @@ public final class AuctionMenu extends AbstractContainerMenu {
 		render();
 	}
 
-	private void handle(int slot) {
-		switch (view) {
-			case BROWSE, MINE, CLAIMS -> handleGrid(slot);
-			case LISTING -> handleListing(slot);
-			case CLAIM -> handleClaim(slot);
-			case SELL_PRICE -> handleSellPrice(slot);
-			case SELL_CONFIRM -> handleSellConfirm(slot);
-		}
-	}
-
 	private void handleGrid(int slot) {
 		Long target = targets.get(slot);
 		if (target != null) {
 			selectedId = target;
 			returnView = view;
-			view = view == View.CLAIMS ? View.CLAIM : View.LISTING;
+			view = View.LISTING;
 			render();
 			return;
 		}
 		switch (slot) {
-			case 36 -> render();
-			case 37, 51 -> {
-				sort = AuctionStore.Sort.values()[(sort.ordinal() + 1) % AuctionStore.Sort.values().length];
-				view = View.BROWSE;
-				page = 1;
-				render();
+			case 37 -> {
+				if (view == View.BROWSE) {
+					sort = AuctionStore.Sort.values()[(sort.ordinal() + 1) % AuctionStore.Sort.values().length];
+					page = 1;
+					render();
+				}
 			}
-			case 38, 52 -> {
-				tell(owner, "Search items with /wallet ah search <item name or ID>.");
-				tell(owner, "Run /wallet ah to clear the search.");
-			}
-			case 44 -> tell(owner, "Click an item to inspect it. Sell uses the selected hotbar stack.");
 			case 45 -> {
 				if (page > 1) { page--; render(); }
 			}
-			case 46 -> show(View.BROWSE);
-			case 47 -> show(View.MINE);
-			case 48 -> startSell();
-			case 49 -> tell(owner, "Wallet balance: $" + WalletApi.getBalance(owner.getStringUUID()));
-			case 50 -> show(View.CLAIMS);
+			case 47 -> {
+				view = view == View.BROWSE ? View.MINE : View.BROWSE;
+				page = 1;
+				render();
+			}
 			case 53 -> {
 				if (hasNext) { page++; render(); }
 			}
@@ -182,16 +156,13 @@ public final class AuctionMenu extends AbstractContainerMenu {
 			}
 			if (listing.seller().equals(owner.getStringUUID())) {
 				AuctionActions.cancel(owner, selectedId);
-				listingIcons.remove(selectedId);
-				tell(owner, "Cancelled listing #" + selectedId + ". Collect it from Claims.");
-				view = View.CLAIMS;
+				tell(owner, "Cancelled listing #" + selectedId + ".");
 			} else {
 				AuctionStore.Listing bought = AuctionActions.buy(owner, selectedId);
-				listingIcons.remove(selectedId);
-				tell(owner, "Bought listing #" + selectedId + " for $" + bought.price() + ". Collect it from Claims.");
-				view = View.CLAIMS;
+				tell(owner, "Bought listing #" + selectedId + " for $" + bought.price() + ".");
 			}
-			page = 1;
+			listingIcons.remove(selectedId);
+			view = returnView;
 			render();
 		} catch (AuctionActions.ActionFailure error) {
 			tell(owner, error.getMessage());
@@ -200,122 +171,6 @@ public final class AuctionMenu extends AbstractContainerMenu {
 			databaseError(error);
 			render();
 		}
-	}
-
-	private void handleClaim(int slot) {
-		if (slot == 45) { view = View.CLAIMS; render(); return; }
-		if (slot != 49) return;
-		try {
-			AuctionActions.claim(owner, selectedId);
-			claimIcons.remove(selectedId);
-			tell(owner, "Collected claim #" + selectedId + ".");
-			view = View.CLAIMS;
-			render();
-		} catch (AuctionActions.ActionFailure error) {
-			tell(owner, error.getMessage());
-			render();
-		} catch (SQLException error) {
-			databaseError(error);
-			render();
-		}
-	}
-
-	private void handleSellPrice(int slot) {
-		if (slot >= 27 && slot <= 35) { addDigit(slot - 26); return; }
-		switch (slot) {
-			case 18 -> { if (sellCount > 1) { sellCount--; render(); } }
-			case 26 -> {
-				ItemStack held = owner.getInventory().getSelected();
-				if (!held.isEmpty() && sellCount < held.getCount()) { sellCount++; render(); }
-			}
-			case 37 -> {
-				if (!priceDigits.isEmpty()) priceDigits = priceDigits.substring(0, priceDigits.length() - 1);
-				render();
-			}
-			case 40 -> addDigit(0);
-			case 43 -> { priceDigits = ""; render(); }
-			case 45, 53 -> show(View.BROWSE);
-			case 49 -> {
-				try {
-					int price = priceDigits.isEmpty() ? 0 : Integer.parseInt(priceDigits);
-					AuctionActions.PreviewResult preview = AuctionActions.preview(owner, price, sellCount);
-					previewToken = preview.token();
-					view = View.SELL_CONFIRM;
-					render();
-				} catch (NumberFormatException error) {
-					tell(owner, "Price is too large.");
-				} catch (AuctionActions.ActionFailure error) {
-					tell(owner, error.getMessage());
-					render();
-				}
-			}
-			default -> {}
-		}
-	}
-
-	private void handleSellConfirm(int slot) {
-		if (slot == 45) {
-			AuctionActions.discardPreview(owner.getUUID(), previewToken);
-			previewToken = null;
-			view = View.SELL_PRICE;
-			render();
-			return;
-		}
-		if (slot == 53) {
-			AuctionActions.discardPreview(owner.getUUID(), previewToken);
-			previewToken = null;
-			show(View.BROWSE);
-			return;
-		}
-		if (slot != 49 || previewToken == null) return;
-		String token = previewToken;
-		previewToken = null;
-		try {
-			long id = AuctionActions.confirm(owner, token);
-			tell(owner, "Listed as #" + id + ".");
-			view = View.MINE;
-			page = 1;
-			render();
-		} catch (AuctionActions.ActionFailure error) {
-			tell(owner, error.getMessage());
-			show(View.BROWSE);
-		} catch (SQLException error) {
-			databaseError(error);
-			show(View.BROWSE);
-		}
-	}
-
-	private void addDigit(int digit) {
-		if (priceDigits.length() >= 10) return;
-		String next = priceDigits + digit;
-		try {
-			if (Long.parseLong(next) > WalletAuction.config().maxPrice) {
-				tell(owner, "Maximum price: $" + WalletAuction.config().maxPrice + ".");
-				return;
-			}
-			priceDigits = next;
-			render();
-		} catch (NumberFormatException error) {
-			tell(owner, "Price is too large.");
-		}
-	}
-
-	private void show(View next) {
-		view = next;
-		page = 1;
-		render();
-	}
-
-	private void startSell() {
-		ItemStack held = owner.getInventory().getSelected();
-		if (held.isEmpty()) {
-			tell(owner, "Hold the item you want to sell, then open the auction again.");
-			return;
-		}
-		sellCount = held.getCount();
-		priceDigits = "";
-		view = View.SELL_PRICE;
-		render();
 	}
 
 	private void render() {
@@ -323,31 +178,27 @@ public final class AuctionMenu extends AbstractContainerMenu {
 		hasNext = false;
 		ItemStack filler = GuiItems.button(Items.GRAY_STAINED_GLASS_PANE, " ");
 		for (int slot = 0; slot < TOP_SLOTS; slot++) display.setItem(slot, filler.copy());
-		if (view == View.BROWSE || view == View.MINE || view == View.CLAIMS) {
+		if (view != View.LISTING) {
 			for (int index = 0; index < 28; index++) display.setItem(gridSlot(index), ItemStack.EMPTY);
 		}
 		try {
 			switch (view) {
 				case BROWSE -> renderBrowse();
 				case MINE -> renderMine();
-				case CLAIMS -> renderClaims();
 				case LISTING -> renderListing();
-				case CLAIM -> renderClaim();
-				case SELL_PRICE -> renderSellPrice();
-				case SELL_CONFIRM -> renderSellConfirm();
 			}
 		} catch (SQLException error) {
 			databaseError(error);
-			display.setItem(22, GuiItems.button(Items.BARRIER, "Auction data unavailable", "Try Refresh in a moment."));
+			display.setItem(22, GuiItems.button(Items.BARRIER, "Auction data unavailable"));
 		}
 		broadcastChanges();
 	}
 
 	private void renderBrowse() throws SQLException {
-		AuctionStore.Page<AuctionStore.Listing> result = WalletAuction.store().browsePage(search, sort, page, WalletAuction.config().guiPageSize);
+		AuctionStore.Page<AuctionStore.Listing> result = WalletAuction.store().browsePage(sort, page, WalletAuction.config().guiPageSize);
 		hasNext = result.hasNext();
 		renderListings(result.rows());
-		renderGridControls("Browse" + (search.isEmpty() ? "" : " · " + search));
+		renderGridControls("Auction listings");
 	}
 
 	private void renderMine() throws SQLException {
@@ -355,20 +206,6 @@ public final class AuctionMenu extends AbstractContainerMenu {
 		hasNext = result.hasNext();
 		renderListings(result.rows());
 		renderGridControls("My listings");
-	}
-
-	private void renderClaims() throws SQLException {
-		AuctionStore.Page<AuctionStore.Claim> result = WalletAuction.store().claimsPage(owner.getStringUUID(), page, WalletAuction.config().guiPageSize);
-		hasNext = result.hasNext();
-		int index = 0;
-		for (AuctionStore.Claim claim : result.rows()) {
-			int slot = gridSlot(index++);
-			ItemStack icon = claimIcon(claim);
-			display.setItem(slot, icon);
-			if (claim.status().equals("READY") && !icon.is(Items.BARRIER)) targets.put(slot, claim.id());
-		}
-		if (result.rows().isEmpty()) display.setItem(22, GuiItems.button(Items.CHEST, "No claims", "Bought or returned items appear here."));
-		renderGridControls("Claims");
 	}
 
 	private void renderListings(List<AuctionStore.Listing> listings) {
@@ -379,7 +216,7 @@ public final class AuctionMenu extends AbstractContainerMenu {
 			display.setItem(slot, icon);
 			if (!icon.is(Items.BARRIER)) targets.put(slot, listing.id());
 		}
-		if (listings.isEmpty()) display.setItem(22, GuiItems.button(Items.CHEST, "No listings", "Try another search or page."));
+		if (listings.isEmpty()) display.setItem(22, GuiItems.button(Items.CHEST, "No listings on this page"));
 	}
 
 	private int gridSlot(int index) {
@@ -387,20 +224,17 @@ public final class AuctionMenu extends AbstractContainerMenu {
 	}
 
 	private void renderGridControls(String label) {
-		display.setItem(36, GuiItems.button(Items.CLOCK, "Refresh", "Reload this page."));
-		display.setItem(37, GuiItems.button(Items.HOPPER, "Sort: " + sort.name().replace('_', ' '), "Click to change sort order."));
-		display.setItem(38, GuiItems.button(Items.COMPASS, "Search", "Use /wallet ah search <item>."));
-		display.setItem(40, GuiItems.button(Items.PAPER, label + " · page " + page, "Showing up to " + WalletAuction.config().guiPageSize + " items."));
-		display.setItem(44, GuiItems.button(Items.BOOK, "Help", "Click a listing to inspect it."));
-		display.setItem(45, GuiItems.button(Items.ARROW, "Previous page", page > 1 ? "Click to go back." : "First page."));
-		display.setItem(46, GuiItems.button(Items.CHEST, "Browse"));
-		display.setItem(47, GuiItems.button(Items.ENDER_CHEST, "My listings"));
-		display.setItem(48, GuiItems.button(Items.GOLD_INGOT, "Sell held item", "Select a hotbar item first."));
+		if (view == View.BROWSE) {
+			display.setItem(37, GuiItems.button(Items.HOPPER, "Sort: " + sort.name().replace('_', ' '), "Click to change sort order."));
+		}
+		display.setItem(40, GuiItems.button(Items.PAPER, label + " · page " + page,
+			"Hold an item and use /wallet ah sell <price> [amount] to list it."));
+		if (page > 1) display.setItem(45, GuiItems.button(Items.ARROW, "Previous page"));
+		display.setItem(47, view == View.BROWSE
+			? GuiItems.button(Items.ENDER_CHEST, "My listings")
+			: GuiItems.button(Items.CHEST, "All listings"));
 		display.setItem(49, GuiItems.button(Items.EMERALD, "Balance: $" + WalletApi.getBalance(owner.getStringUUID())));
-		display.setItem(50, GuiItems.button(Items.BARREL, "Claims"));
-		display.setItem(51, GuiItems.button(Items.HOPPER, "Sort: " + sort.name().replace('_', ' ')));
-		display.setItem(52, GuiItems.button(Items.COMPASS, "Search", "Use /wallet ah search <item>."));
-		display.setItem(53, GuiItems.button(Items.ARROW, "Next page", hasNext ? "Click to continue." : "Last page."));
+		if (hasNext) display.setItem(53, GuiItems.button(Items.ARROW, "Next page"));
 	}
 
 	private void renderListing() throws SQLException {
@@ -415,72 +249,24 @@ public final class AuctionMenu extends AbstractContainerMenu {
 				"Your balance: $" + WalletApi.getBalance(owner.getStringUUID())));
 			display.setItem(24, GuiItems.button(Items.CLOCK, "Status: " + listing.status(),
 				"Expires in " + remaining(listing.expiresAt())));
-			display.setItem(31, GuiItems.button(Items.PAPER, "Listing #" + listing.id(), "Count: " + listing.count()));
+			display.setItem(31, GuiItems.button(Items.PAPER, "Listing #" + listing.id()));
 			if (listing.status().equals("ACTIVE") && listing.expiresAt() > System.currentTimeMillis()) {
 				String action = listing.seller().equals(owner.getStringUUID()) ? "Cancel listing" : "Buy for $" + listing.price();
 				display.setItem(49, GuiItems.button(Items.LIME_STAINED_GLASS_PANE, action,
-					"Click to confirm this action."));
+					"Click to complete this action."));
 			}
 		}
 		display.setItem(45, GuiItems.button(Items.ARROW, "Back"));
-	}
-
-	private void renderClaim() throws SQLException {
-		AuctionStore.Claim claim = WalletAuction.store().claim(selectedId);
-		if (claim == null || !claim.owner().equals(owner.getStringUUID())) {
-			display.setItem(22, GuiItems.button(Items.BARRIER, "Claim not found"));
-		} else {
-			display.setItem(13, claimIcon(claim));
-			display.setItem(22, GuiItems.button(Items.PAPER, "Claim #" + claim.id(),
-				"From listing #" + claim.listingId(), "Status: " + claim.status()));
-			if (claim.status().equals("READY")) {
-				display.setItem(49, GuiItems.button(Items.LIME_STAINED_GLASS_PANE, "Collect item",
-					"Requires one empty inventory slot."));
-			}
-		}
-		display.setItem(45, GuiItems.button(Items.ARROW, "Back to claims"));
-	}
-
-	private void renderSellPrice() {
-		ItemStack held = owner.getInventory().getSelected();
-		if (held.isEmpty()) {
-			display.setItem(13, GuiItems.button(Items.BARRIER, "No held item"));
-		} else {
-			display.setItem(13, GuiItems.withLore(held, "Selected item", "Available: " + held.getCount()));
-		}
-		display.setItem(18, GuiItems.button(Items.RED_STAINED_GLASS_PANE, "Count -1"));
-		display.setItem(22, GuiItems.button(Items.PAPER, "Count: " + sellCount));
-		display.setItem(26, GuiItems.button(Items.LIME_STAINED_GLASS_PANE, "Count +1"));
-		display.setItem(31, GuiItems.button(Items.GOLD_INGOT, "Price: $" + (priceDigits.isEmpty() ? "0" : priceDigits),
-			"Enter a price with the buttons below."));
-		for (int digit = 1; digit <= 9; digit++) {
-			display.setItem(26 + digit, GuiItems.button(Items.PAPER, Integer.toString(digit)));
-		}
-		display.setItem(37, GuiItems.button(Items.ARROW, "Backspace"));
-		display.setItem(40, GuiItems.button(Items.PAPER, "0"));
-		display.setItem(43, GuiItems.button(Items.BARRIER, "Clear price"));
-		display.setItem(45, GuiItems.button(Items.ARROW, "Back"));
-		display.setItem(49, GuiItems.button(Items.LIME_STAINED_GLASS_PANE, "Preview listing"));
-		display.setItem(53, GuiItems.button(Items.RED_STAINED_GLASS_PANE, "Cancel"));
-	}
-
-	private void renderSellConfirm() {
-		ItemStack held = owner.getInventory().getSelected();
-		if (!held.isEmpty()) display.setItem(13, GuiItems.withLore(held, "Item will be removed only after confirmation."));
-		display.setItem(22, GuiItems.button(Items.GOLD_INGOT, "Price: $" + priceDigits));
-		display.setItem(31, GuiItems.button(Items.PAPER, "Count: " + sellCount));
-		display.setItem(45, GuiItems.button(Items.ARROW, "Change price"));
-		display.setItem(49, GuiItems.button(Items.LIME_STAINED_GLASS_PANE, "Confirm listing",
-			"Keep the same held item selected."));
-		display.setItem(53, GuiItems.button(Items.RED_STAINED_GLASS_PANE, "Cancel"));
 	}
 
 	private ItemStack listingIcon(AuctionStore.Listing listing) {
 		try {
 			if (listing.payload().length > WalletAuction.config().maxItemBytes) throw new IOException("Listing payload too large");
 			if (listing.payload().length > MAX_ICON_PAYLOAD) {
-				return GuiItems.button(Items.CHEST, "Large listing #" + listing.id(),
+				ItemStack placeholder = GuiItems.button(Items.CHEST, "Large listing #" + listing.id(),
 					"Price: $" + listing.price(), "Item: " + listing.itemId(), "Click to inspect");
+				placeholder.setCount(Math.min(listing.count(), 64));
+				return placeholder;
 			}
 			ItemStack item = listingIcons.get(listing.id());
 			if (item == null) {
@@ -488,39 +274,15 @@ public final class AuctionMenu extends AbstractContainerMenu {
 				if (listingIcons.size() >= 56) listingIcons.clear();
 				listingIcons.put(listing.id(), item);
 			}
-			String[] lore = {
+			return GuiItems.withLore(item,
 				"Price: $" + listing.price(),
 				"Seller: " + WalletApi.playerName(owner.getServer(), listing.seller()),
-				"Count: " + listing.count(),
 				"Expires in: " + remaining(listing.expiresAt()),
 				"Status: " + listing.status(),
-				"Click to inspect"
-			};
-			return GuiItems.withLore(item, lore);
+				"Click to inspect");
 		} catch (IOException error) {
 			WalletAuction.LOGGER.warn("[WalletAuction] Cannot render listing #{}: {}", listing.id(), error.toString());
 			return GuiItems.button(Items.BARRIER, "Listing #" + listing.id() + " unavailable");
-		}
-	}
-
-	private ItemStack claimIcon(AuctionStore.Claim claim) {
-		try {
-			if (claim.payload().length > WalletAuction.config().maxItemBytes) throw new IOException("Claim payload too large");
-			if (claim.payload().length > MAX_ICON_PAYLOAD) {
-				return GuiItems.button(Items.CHEST, "Large claim #" + claim.id(),
-					"Open to inspect or collect the stored item.");
-			}
-			ItemStack item = claimIcons.get(claim.id());
-			if (item == null) {
-				item = ItemCodec.decode(owner.getServer(), claim.format(), claim.payload());
-				if (claimIcons.size() >= 56) claimIcons.clear();
-				claimIcons.put(claim.id(), item);
-			}
-			return GuiItems.withLore(item, "Claim #" + claim.id(), "Reason: " + claim.reason(),
-				"Status: " + claim.status(), "Click to inspect");
-		} catch (IOException error) {
-			WalletAuction.LOGGER.warn("[WalletAuction] Cannot render claim #{}: {}", claim.id(), error.toString());
-			return GuiItems.button(Items.BARRIER, "Claim #" + claim.id() + " needs administrator review");
 		}
 	}
 

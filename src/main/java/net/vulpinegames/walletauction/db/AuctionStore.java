@@ -7,12 +7,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.io.IOException;
-import net.minecraft.server.MinecraftServer;
 import net.vulpinegames.wallet.api.WalletApi;
 import net.vulpinegames.walletauction.WalletAuction;
-import net.vulpinegames.walletauction.item.ItemCodec;
 
 public final class AuctionStore {
 	public record Listing(long id, String seller, String itemId, int count, int price, String status,
@@ -128,7 +124,7 @@ public final class AuctionStore {
 		}
 	}
 
-	public long createPending(String seller, String itemId, String displayName, int count, int price, String format,
+	public long createPending(String seller, String itemId, int count, int price, String format,
 	                          byte[] payload, long expiresAt, int maxListings) throws SQLException {
 		return WalletApi.withTransaction(conn -> {
 			try (PreparedStatement check = conn.prepareStatement("SELECT COUNT(*) FROM wallet_ah_listings WHERE seller_uuid = ? AND status IN ('ACTIVE','PENDING_DEPOSIT','REVIEW')")) {
@@ -138,18 +134,17 @@ public final class AuctionStore {
 				}
 			}
 			try (PreparedStatement stmt = conn.prepareStatement(
-				"INSERT INTO wallet_ah_listings (seller_uuid,item_id,search_name,item_count,price,status,item_format,item_payload,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+				"INSERT INTO wallet_ah_listings (seller_uuid,item_id,item_count,price,status,item_format,item_payload,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
 				Statement.RETURN_GENERATED_KEYS)) {
 				stmt.setString(1, seller);
 				stmt.setString(2, itemId);
-				stmt.setString(3, searchName(itemId, displayName));
-				stmt.setInt(4, count);
-				stmt.setInt(5, price);
-				stmt.setString(6, "PENDING_DEPOSIT");
-				stmt.setString(7, format);
-				stmt.setBytes(8, payload);
-				stmt.setLong(9, System.currentTimeMillis());
-				stmt.setLong(10, expiresAt);
+				stmt.setInt(3, count);
+				stmt.setInt(4, price);
+				stmt.setString(5, "PENDING_DEPOSIT");
+				stmt.setString(6, format);
+				stmt.setBytes(7, payload);
+				stmt.setLong(8, System.currentTimeMillis());
+				stmt.setLong(9, expiresAt);
 				stmt.executeUpdate();
 				try (ResultSet keys = stmt.getGeneratedKeys()) {
 					if (!keys.next()) throw new SQLException("Listing ID unavailable");
@@ -244,22 +239,15 @@ public final class AuctionStore {
 		return list("SELECT * FROM wallet_ah_listings WHERE status = 'ACTIVE' AND expires_at > ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", null, page, size);
 	}
 
-	public Page<Listing> browsePage(String search, Sort sort, int page, int size) throws SQLException {
-		String term = search.strip().toLowerCase(Locale.ROOT);
-		String filter = term.isEmpty() ? "" : " AND (INSTR(LOWER(item_id), ?) > 0 OR INSTR(COALESCE(search_name, ''), ?) > 0)";
+	public Page<Listing> browsePage(Sort sort, int page, int size) throws SQLException {
 		String sql = "SELECT * FROM wallet_ah_listings WHERE status = 'ACTIVE' AND expires_at > ?"
-			+ filter + " ORDER BY " + sort.order + " LIMIT ? OFFSET ?";
+			+ " ORDER BY " + sort.order + " LIMIT ? OFFSET ?";
 		return WalletApi.transaction(conn -> {
 			List<Listing> found = new ArrayList<>();
 			try (PreparedStatement stmt = conn.prepareStatement(sql)) {
-				int index = 1;
-				stmt.setLong(index++, System.currentTimeMillis());
-				if (!term.isEmpty()) {
-					stmt.setString(index++, term);
-					stmt.setString(index++, term);
-				}
-				stmt.setInt(index++, size + 1);
-				stmt.setInt(index, (page - 1) * size);
+				stmt.setLong(1, System.currentTimeMillis());
+				stmt.setInt(2, size + 1);
+				stmt.setInt(3, (page - 1) * size);
 				try (ResultSet rows = stmt.executeQuery()) {
 					while (rows.next()) found.add(readListing(rows));
 				}
@@ -350,14 +338,13 @@ public final class AuctionStore {
 			rows.getLong("expires_at"), rows.getString("buyer_uuid"), rows.getString("item_format"), rows.getBytes("item_payload"));
 	}
 
-	public List<Claim> claims(String owner, int page, int size) throws SQLException {
+	public List<Claim> readyClaims(String owner, int limit) throws SQLException {
 		return WalletApi.transaction(conn -> {
 			List<Claim> found = new ArrayList<>();
 			try (PreparedStatement stmt = conn.prepareStatement(
-				"SELECT c.id,c.listing_id,c.owner_uuid,c.reason,c.status,l.item_format,l.item_payload FROM wallet_ah_claims c JOIN wallet_ah_listings l ON l.id = c.listing_id WHERE c.owner_uuid = ? AND c.status IN ('READY','REVIEW') ORDER BY c.id DESC LIMIT ? OFFSET ?")) {
+				"SELECT c.id,c.listing_id,c.owner_uuid,c.reason,c.status,l.item_format,l.item_payload FROM wallet_ah_claims c JOIN wallet_ah_listings l ON l.id = c.listing_id WHERE c.owner_uuid = ? AND c.status = 'READY' ORDER BY c.id LIMIT ?")) {
 				stmt.setString(1, owner);
-				stmt.setInt(2, size);
-				stmt.setInt(3, (page - 1) * size);
+				stmt.setInt(2, limit);
 				try (ResultSet rows = stmt.executeQuery()) {
 					while (rows.next()) found.add(readClaim(rows));
 				}
@@ -366,19 +353,15 @@ public final class AuctionStore {
 		});
 	}
 
-	public Page<Claim> claimsPage(String owner, int page, int size) throws SQLException {
+	public Claim claimForListing(long listingId) throws SQLException {
 		return WalletApi.transaction(conn -> {
-			List<Claim> found = new ArrayList<>();
 			try (PreparedStatement stmt = conn.prepareStatement(
-				"SELECT c.id,c.listing_id,c.owner_uuid,c.reason,c.status,l.item_format,l.item_payload FROM wallet_ah_claims c JOIN wallet_ah_listings l ON l.id = c.listing_id WHERE c.owner_uuid = ? AND c.status IN ('READY','REVIEW') ORDER BY c.id DESC LIMIT ? OFFSET ?")) {
-				stmt.setString(1, owner);
-				stmt.setInt(2, size + 1);
-				stmt.setInt(3, (page - 1) * size);
+				"SELECT c.id,c.listing_id,c.owner_uuid,c.reason,c.status,l.item_format,l.item_payload FROM wallet_ah_claims c JOIN wallet_ah_listings l ON l.id = c.listing_id WHERE c.listing_id = ?")) {
+				stmt.setLong(1, listingId);
 				try (ResultSet rows = stmt.executeQuery()) {
-					while (rows.next()) found.add(readClaim(rows));
+					return rows.next() ? readClaim(rows) : null;
 				}
 			}
-			return page(found, size);
 		});
 	}
 
@@ -386,40 +369,6 @@ public final class AuctionStore {
 		boolean hasNext = rows.size() > size;
 		if (hasNext) rows.remove(rows.size() - 1);
 		return new Page<>(rows, hasNext);
-	}
-
-	private String searchName(String itemId, String displayName) {
-		String combined = (itemId + " " + displayName).toLowerCase(Locale.ROOT);
-		return combined.length() <= 255 ? combined : combined.substring(0, 255);
-	}
-
-	public int backfillSearchNames(MinecraftServer server, int limit) throws SQLException {
-		record Missing(long id, String itemId, String format, byte[] payload) {}
-		return WalletApi.transaction(conn -> {
-			List<Missing> missing = new ArrayList<>();
-			try (PreparedStatement stmt = conn.prepareStatement(
-				"SELECT id,item_id,item_format,item_payload FROM wallet_ah_listings WHERE search_name IS NULL ORDER BY id LIMIT ?")) {
-				stmt.setInt(1, limit);
-				try (ResultSet rows = stmt.executeQuery()) {
-					while (rows.next()) missing.add(new Missing(rows.getLong(1), rows.getString(2), rows.getString(3), rows.getBytes(4)));
-				}
-			}
-			try (PreparedStatement update = conn.prepareStatement(
-				"UPDATE wallet_ah_listings SET search_name = ? WHERE id = ? AND search_name IS NULL")) {
-				for (Missing row : missing) {
-					String name = row.itemId();
-					try {
-						name = ItemCodec.decode(server, row.format(), row.payload()).getHoverName().getString();
-					} catch (IOException error) {
-						WalletAuction.LOGGER.warn("[WalletAuction] Search backfill could not decode listing #{}", row.id());
-					}
-					update.setString(1, searchName(row.itemId(), name));
-					update.setLong(2, row.id());
-					update.executeUpdate();
-				}
-			}
-			return missing.size();
-		});
 	}
 
 	public Claim claim(long id) throws SQLException {
