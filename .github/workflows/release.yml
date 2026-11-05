@@ -70,16 +70,16 @@ jobs:
         with:
           repository: VulpineGamesNet/Wallet
           ref: c1e37f4884cbe859894eadb647494fad5238a446
-          path: .wallet
+          path: wallet-dep
           fetch-depth: 1
 
       - name: Build Wallet
-        working-directory: .wallet
+        working-directory: wallet-dep
         run: ./gradlew :1.20.1-forge:build :1.21.1-neoforge:build --no-daemon --stacktrace --console=plain
 
       - name: Build and publish
         env:
-          WALLET_PROJECT_DIR: ${{ github.workspace }}/.wallet
+          WALLET_PROJECT_DIR: ${{ github.workspace }}/wallet-dep
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PUB_GITHUB_ENABLE: ${{ vars.PUB_GITHUB_ENABLE }}
           PUB_DRY_RUN: ${{ vars.PUB_DRY_RUN }}

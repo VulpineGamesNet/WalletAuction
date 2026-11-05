@@ -19,7 +19,7 @@ jobs:
         with:
           repository: VulpineGamesNet/Wallet
           ref: c1e37f4884cbe859894eadb647494fad5238a446
-          path: .wallet
+          path: wallet-dep
           fetch-depth: 1
 
       - name: Setup JDK
@@ -34,12 +34,12 @@ jobs:
           gradle-version: wrapper
 
       - name: Build Wallet
-        working-directory: .wallet
+        working-directory: wallet-dep
         run: ./gradlew :1.20.1-forge:build :1.21.1-neoforge:build --no-daemon --stacktrace --console=plain
 
       - name: Build with Gradle
         env:
-          WALLET_PROJECT_DIR: ${{ github.workspace }}/.wallet
+          WALLET_PROJECT_DIR: ${{ github.workspace }}/wallet-dep
         run: ./gradlew buildAndCollect --no-daemon --stacktrace --console=plain
 
       - name: Upload artifacts
