@@ -2,8 +2,7 @@ package net.vulpinegames.walletauction;
 
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.item.ItemStack;
-import net.minecraft.util.text.TextComponentString;
-import net.minecraft.util.text.TextFormatting;
+import net.vulpinegames.wallet.chat.Msg;
 import net.vulpinegames.walletauction.db.AuctionStore;
 import net.vulpinegames.walletauction.item.ItemCodec;
 
@@ -144,6 +143,10 @@ public final class AuctionActions {
 	}
 
 	public static void deliverPending(EntityPlayerMP player, int limit) {
+		// A player on the death screen still sits in the player list, but 1.12.2
+		// respawns into a fresh inventory (no keepInventory), so anything put in
+		// now would be lost after the claim is already marked DELIVERED.
+		if (!player.isEntityAlive()) return;
 		if (!WalletAuction.ensureReady()) return;
 		try {
 			List<AuctionStore.Claim> pending = WalletAuction.store().readyClaims(uuid(player), limit);
@@ -180,7 +183,7 @@ public final class AuctionActions {
 	}
 
 	private static boolean deliverClaim(EntityPlayerMP player, AuctionStore.Claim claim) throws ActionFailure, SQLException {
-		if (!claim.status().equals("READY")) return false;
+		if (!claim.status().equals("READY") || !player.isEntityAlive()) return false;
 		if (claim.payload().length > WalletAuction.config().maxItemBytes) {
 			throw new ActionFailure("Stored auction item exceeds server limit.");
 		}
@@ -217,8 +220,6 @@ public final class AuctionActions {
 	}
 
 	public static void send(EntityPlayerMP player, String message) {
-		TextComponentString text = new TextComponentString(message);
-		text.getStyle().setColor(TextFormatting.GOLD);
-		player.sendMessage(text);
+		player.sendMessage(Msg.gold(message));
 	}
 }

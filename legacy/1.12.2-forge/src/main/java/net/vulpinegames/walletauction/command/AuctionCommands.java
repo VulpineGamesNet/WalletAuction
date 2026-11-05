@@ -6,17 +6,15 @@ import net.minecraft.command.ICommandSender;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.util.text.TextComponentString;
-import net.minecraft.util.text.TextFormatting;
 import net.vulpinegames.wallet.api.WalletApi;
 import net.vulpinegames.wallet.api.WalletSubcommand;
+import net.vulpinegames.wallet.chat.Msg;
 import net.vulpinegames.walletauction.AuctionActions;
 import net.vulpinegames.walletauction.WalletAuction;
 import net.vulpinegames.walletauction.db.AuctionStore;
 import net.vulpinegames.walletauction.gui.AuctionMenu;
 
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -141,15 +139,11 @@ public final class AuctionCommands implements WalletSubcommand {
 	}
 
 	private static void say(ICommandSender sender, String message) {
-		TextComponentString text = new TextComponentString(message);
-		text.getStyle().setColor(TextFormatting.GOLD);
-		sender.sendMessage(text);
+		sender.sendMessage(Msg.gold(message));
 	}
 
 	private static void fail(ICommandSender sender, String message) {
-		TextComponentString text = new TextComponentString(message);
-		text.getStyle().setColor(TextFormatting.RED);
-		sender.sendMessage(text);
+		sender.sendMessage(Msg.red(message));
 	}
 
 	private static void dbError(ICommandSender sender, SQLException error) {
