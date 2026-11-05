@@ -1,0 +1,16 @@
+[
+  {
+    "modid": "walletauction",
+    "name": "WalletAuction",
+    "description": "Player auction house for the Wallet economy mod.",
+    "version": "${version}",
+    "mcversion": "${mcversion}",
+    "url": "https://github.com/VulpineGamesNet/WalletAuction",
+    "authorList": ["VulpineGames"],
+    "credits": "1.12.2 Forge port of WalletAuction.",
+    "logoFile": "",
+    "screenshots": [],
+    "requiredMods": ["wallet"],
+    "dependencies": ["wallet"]
+  }
+]
