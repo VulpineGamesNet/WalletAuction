@@ -11,6 +11,17 @@ jobs:
         with:
           fetch-depth: 1
 
+      # WalletAuction compiles against Wallet's jars (build.*.gradle.kts reads
+      # $WALLET_PROJECT_DIR/versions/<target>/build/libs). Pinned to the Wallet
+      # commit that adds the addon transaction API; bump it with Wallet releases.
+      - name: Check out Wallet
+        uses: actions/checkout@v4
+        with:
+          repository: VulpineGamesNet/Wallet
+          ref: c1e37f4884cbe859894eadb647494fad5238a446
+          path: wallet-dep
+          fetch-depth: 1
+
       - name: Setup JDK
         uses: actions/setup-java@v4
         with:
@@ -22,7 +33,13 @@ jobs:
         with:
           gradle-version: wrapper
 
+      - name: Build Wallet
+        working-directory: wallet-dep
+        run: ./gradlew :1.20.1-forge:build :1.21.1-neoforge:build --no-daemon --stacktrace --console=plain
+
       - name: Build with Gradle
+        env:
+          WALLET_PROJECT_DIR: ${{ github.workspace }}/wallet-dep
         run: ./gradlew buildAndCollect --no-daemon --stacktrace --console=plain
 
       - name: Upload artifacts
