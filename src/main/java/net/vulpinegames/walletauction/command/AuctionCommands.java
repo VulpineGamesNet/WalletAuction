@@ -33,6 +33,14 @@ public final class AuctionCommands {
 				.then(Commands.argument("amount", IntegerArgumentType.integer(1)).executes(ctx -> sell(ctx,
 					IntegerArgumentType.getInteger(ctx, "price"), IntegerArgumentType.getInteger(ctx, "amount"))))))
 			.then(Commands.literal("admin").requires(src -> src.hasPermission(2))
+				.then(Commands.literal("sell").then(Commands.argument("price", IntegerArgumentType.integer(1))
+					.then(Commands.argument("amount", IntegerArgumentType.integer(0))
+						.executes(ctx -> adminSell(ctx, IntegerArgumentType.getInteger(ctx, "price"),
+							IntegerArgumentType.getInteger(ctx, "amount"), 0))
+						.then(Commands.argument("partial", IntegerArgumentType.integer(1)).executes(ctx -> adminSell(ctx,
+							IntegerArgumentType.getInteger(ctx, "price"), IntegerArgumentType.getInteger(ctx, "amount"),
+							IntegerArgumentType.getInteger(ctx, "partial")))))))
+				.then(Commands.literal("cancel").then(Commands.argument("id", LongArgumentType.longArg(1)).executes(AuctionCommands::cancelAdmin)))
 				.then(Commands.literal("review").executes(AuctionCommands::review))
 				.then(Commands.literal("inspect").then(Commands.argument("id", LongArgumentType.longArg(1)).executes(AuctionCommands::inspect)))
 				.then(Commands.literal("resolve").then(Commands.argument("id", LongArgumentType.longArg(1))
@@ -85,8 +93,9 @@ public final class AuctionCommands {
 			List<AuctionStore.Listing> rows = WalletAuction.store().browse(1, 8);
 			say(ctx, "Auction listings:");
 			if (rows.isEmpty()) say(ctx, "No active listings.");
-			for (AuctionStore.Listing row : rows) say(ctx, "#" + row.id() + " " + row.itemId() + " x" + row.count()
-				+ " - $" + row.price() + " by " + WalletApi.playerName(ctx.getSource().getServer(), row.seller()));
+			for (AuctionStore.Listing row : rows) say(ctx, "#" + row.id() + " " + row.itemId() + " x" + row.purchaseCount()
+				+ " - $" + row.price() + " by " + WalletApi.playerName(ctx.getSource().getServer(), row.seller())
+				+ (row.isInfinite() ? " (unlimited)" : row.isAdminStock() ? " (" + row.count() + " left)" : ""));
 			return 1;
 		} catch (SQLException error) { return dbError(ctx, error); }
 	}
@@ -102,14 +111,41 @@ public final class AuctionCommands {
 		catch (SQLException error) { return dbError(ctx, error); }
 	}
 
+	private static int adminSell(CommandContext<CommandSourceStack> ctx, int price, int amount, int partial) {
+		ServerPlayer player = player(ctx);
+		if (player == null) return 0;
+		try {
+			int purchaseCount = partial > 0 ? partial : amount == 0 ? player.getInventory().getSelected().getCount() : amount;
+			long id = AuctionActions.adminSell(player, price, amount, partial);
+			say(ctx, "Created server auction #" + id + ": $" + price + " for x" + purchaseCount
+				+ (amount == 0 ? ", unlimited stock and no expiry." : ", " + amount + " total stock."));
+			return 1;
+		} catch (AuctionActions.ActionFailure error) { fail(ctx, error.getMessage()); return 0; }
+		catch (SQLException error) { return dbError(ctx, error); }
+	}
+
+	private static int cancelAdmin(CommandContext<CommandSourceStack> ctx) {
+		if (!ready(ctx)) return 0;
+		long id = LongArgumentType.getLong(ctx, "id");
+		try {
+			WalletAuction.store().cancelAdmin(id, ctx.getSource().getTextName());
+			say(ctx, "Cancelled server auction #" + id + ".");
+			return 1;
+		} catch (SQLException error) { return dbError(ctx, error); }
+	}
+
 	private static int inspect(CommandContext<CommandSourceStack> ctx) {
 		if (!ready(ctx)) return 0;
 		long id = LongArgumentType.getLong(ctx, "id");
 		try {
 			AuctionStore.Listing listing = WalletAuction.store().listing(id);
 			if (listing == null) { fail(ctx, "Listing not found."); return 0; }
-			say(ctx, "#" + id + " " + listing.status() + " " + listing.itemId() + " x" + listing.count() + " $" + listing.price());
-			say(ctx, "Seller " + listing.seller() + ", buyer " + listing.buyer() + ", expires " + listing.expiresAt());
+			say(ctx, "#" + id + " " + listing.status() + " " + listing.itemId() + " $" + listing.price()
+				+ " per x" + listing.purchaseCount());
+			say(ctx, "Seller " + listing.seller() + ", buyer " + listing.buyer() + ", stock "
+				+ (listing.isInfinite() ? "unlimited" : listing.count()) + ", sold " + listing.soldUnits()
+				+ ", expires " + (listing.expiresAt() == Long.MAX_VALUE ? "never" : listing.expiresAt())
+				+ (listing.parentId() == 0 ? "" : ", parent #" + listing.parentId()));
 			say(ctx, "Format " + listing.format() + ", payload " + listing.payload().length + " bytes.");
 			return 1;
 		} catch (SQLException error) { return dbError(ctx, error); }

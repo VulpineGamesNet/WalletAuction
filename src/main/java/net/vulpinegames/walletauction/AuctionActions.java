@@ -85,14 +85,49 @@ public final class AuctionActions {
 		}
 	}
 
-	public static AuctionStore.Listing buy(ServerPlayer player, long id) throws ActionFailure, SQLException {
+	public static long adminSell(ServerPlayer player, int price, int amount, int partial) throws ActionFailure, SQLException {
+		AuctionConfig config = config();
+		if (price < 1 || price > config.maxPrice) throw new ActionFailure("Price must be between $1 and $" + config.maxPrice + ".");
+		if (amount < 0 || partial < 0) throw new ActionFailure("Amount and purchase quantity cannot be negative.");
+		ItemStack held = player.getInventory().getSelected();
+		if (held.isEmpty()) throw new ActionFailure("Hold the item to list.");
+		if (config.blockedItems.contains(ItemCodec.itemId(held))) throw new ActionFailure("This item cannot be listed.");
+		int unitCount = partial > 0 ? partial : amount == 0 ? held.getCount() : amount;
+		if (unitCount < 1 || unitCount > held.getMaxStackSize()) {
+			throw new ActionFailure("Each purchase must fit in one item stack.");
+		}
+		if (amount > 0 && amount % unitCount != 0) {
+			throw new ActionFailure("Amount must be a multiple of the purchase quantity.");
+		}
+		ItemStack offer = held.copy();
+		offer.setCount(unitCount);
+		byte[] payload;
+		try {
+			payload = ItemCodec.encode(player.getServer(), offer);
+			if (payload.length > config.maxItemBytes) throw new ActionFailure("Item data exceeds server limit.");
+			ItemStack roundTrip = ItemCodec.decode(player.getServer(), ItemCodec.FORMAT, payload);
+			if (roundTrip.getCount() != unitCount || !ItemCodec.sameItem(offer, roundTrip)) {
+				throw new ActionFailure("Item data cannot be preserved safely.");
+			}
+		} catch (IOException error) {
+			WalletAuction.LOGGER.warn("[WalletAuction] Admin item serialization rejected: {}", error.toString());
+			throw new ActionFailure("This item cannot be safely serialized.");
+		}
+		long expiresAt = amount == 0 ? Long.MAX_VALUE : System.currentTimeMillis() + config.listingDurationSeconds * 1000L;
+		return WalletAuction.store().createAdminListing(player.getStringUUID(), ItemCodec.itemId(offer),
+			amount, unitCount, price, ItemCodec.FORMAT, payload, expiresAt);
+	}
+
+	public static AuctionStore.Purchase buy(ServerPlayer player, long id) throws ActionFailure, SQLException {
 		config();
 		if (freeSlot(player) < 0) throw new ActionFailure("Free one inventory slot before buying.");
-		AuctionStore.Listing listing = WalletAuction.store().buy(id, player.getStringUUID());
-		deliverForListing(player, id);
-		ServerPlayer seller = player.getServer().getPlayerList().getPlayer(UUID.fromString(listing.seller()));
-		if (seller != null) send(seller, "Your auction #" + id + " sold for $" + listing.price() + ".");
-		return listing;
+		AuctionStore.Purchase purchase = WalletAuction.store().buy(id, player.getStringUUID());
+		deliverForListing(player, purchase.deliveryListingId());
+		if (!purchase.listing().isAdminStock()) {
+			ServerPlayer seller = player.getServer().getPlayerList().getPlayer(UUID.fromString(purchase.listing().seller()));
+			if (seller != null) send(seller, "Your auction #" + id + " sold for $" + purchase.listing().price() + ".");
+		}
+		return purchase;
 	}
 
 	public static void cancel(ServerPlayer player, long id) throws ActionFailure, SQLException {

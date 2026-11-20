@@ -158,8 +158,9 @@ public final class AuctionMenu extends AbstractContainerMenu {
 				AuctionActions.cancel(owner, selectedId);
 				tell(owner, "Cancelled listing #" + selectedId + ".");
 			} else {
-				AuctionStore.Listing bought = AuctionActions.buy(owner, selectedId);
-				tell(owner, "Bought listing #" + selectedId + " for $" + bought.price() + ".");
+				AuctionStore.Purchase bought = AuctionActions.buy(owner, selectedId);
+				tell(owner, "Bought x" + bought.count() + " from listing #" + selectedId
+					+ " for $" + bought.listing().price() + ".");
 			}
 			listingIcons.remove(selectedId);
 			view = returnView;
@@ -245,13 +246,15 @@ public final class AuctionMenu extends AbstractContainerMenu {
 			display.setItem(13, listingIcon(listing));
 			display.setItem(20, GuiItems.button(Items.PLAYER_HEAD, "Seller",
 				WalletApi.playerName(owner.getServer(), listing.seller())));
-			display.setItem(22, GuiItems.button(Items.GOLD_INGOT, "Price: $" + listing.price(),
+			display.setItem(22, GuiItems.button(Items.GOLD_INGOT, "Price: $" + listing.price() + " for x" + listing.purchaseCount(),
 				"Your balance: $" + WalletApi.getBalance(owner.getStringUUID())));
 			display.setItem(24, GuiItems.button(Items.CLOCK, "Status: " + listing.status(),
+				listing.isInfinite() ? "Unlimited stock" : "Stock remaining: x" + listing.count(),
 				"Expires in " + remaining(listing.expiresAt())));
 			display.setItem(31, GuiItems.button(Items.PAPER, "Listing #" + listing.id()));
 			if (listing.status().equals("ACTIVE") && listing.expiresAt() > System.currentTimeMillis()) {
-				String action = listing.seller().equals(owner.getStringUUID()) ? "Cancel listing" : "Buy for $" + listing.price();
+				String action = listing.seller().equals(owner.getStringUUID()) ? "Cancel listing"
+					: "Buy x" + listing.purchaseCount() + " for $" + listing.price();
 				display.setItem(49, GuiItems.button(Items.LIME_STAINED_GLASS_PANE, action,
 					"Click to complete this action."));
 			}
@@ -265,7 +268,7 @@ public final class AuctionMenu extends AbstractContainerMenu {
 			if (listing.payload().length > MAX_ICON_PAYLOAD) {
 				ItemStack placeholder = GuiItems.button(Items.CHEST, "Large listing #" + listing.id(),
 					"Price: $" + listing.price(), "Item: " + listing.itemId(), "Click to inspect");
-				placeholder.setCount(Math.min(listing.count(), 64));
+				placeholder.setCount(Math.min(listing.purchaseCount(), 64));
 				return placeholder;
 			}
 			ItemStack item = listingIcons.get(listing.id());
@@ -274,8 +277,17 @@ public final class AuctionMenu extends AbstractContainerMenu {
 				if (listingIcons.size() >= 56) listingIcons.clear();
 				listingIcons.put(listing.id(), item);
 			}
-			return GuiItems.withLore(item,
+			ItemStack icon = item.copy();
+			icon.setCount(listing.purchaseCount());
+			if (!listing.isAdminStock()) return GuiItems.withLore(icon,
 				"Price: $" + listing.price(),
+				"Seller: " + WalletApi.playerName(owner.getServer(), listing.seller()),
+				"Expires in: " + remaining(listing.expiresAt()),
+				"Status: " + listing.status(),
+				"Click to inspect");
+			return GuiItems.withLore(icon,
+				"Price: $" + listing.price() + " per x" + listing.purchaseCount(),
+				listing.isInfinite() ? "Stock: Unlimited" : "Stock: x" + listing.count() + " remaining",
 				"Seller: " + WalletApi.playerName(owner.getServer(), listing.seller()),
 				"Expires in: " + remaining(listing.expiresAt()),
 				"Status: " + listing.status(),
@@ -287,6 +299,7 @@ public final class AuctionMenu extends AbstractContainerMenu {
 	}
 
 	private String remaining(long expiresAt) {
+		if (expiresAt == Long.MAX_VALUE) return "Never";
 		long seconds = Math.max(0, (expiresAt - System.currentTimeMillis()) / 1000L);
 		if (seconds >= 3600) return (seconds / 3600) + "h " + ((seconds % 3600) / 60) + "m";
 		if (seconds >= 60) return (seconds / 60) + "m " + (seconds % 60) + "s";

@@ -5,14 +5,22 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
 import net.vulpinegames.wallet.api.WalletApi;
 import net.vulpinegames.walletauction.WalletAuction;
 
 public final class AuctionStore {
+	public static final String SERVER_UUID = "00000000-0000-0000-0000-000000000000";
 	public record Listing(long id, String seller, String itemId, int count, int price, String status,
-	                      long expiresAt, String buyer, String format, byte[] payload) {}
+	                      long expiresAt, String buyer, String format, byte[] payload,
+	                      int unitCount, long parentId, long soldUnits) {
+		public boolean isAdminStock() { return SERVER_UUID.equals(seller) && parentId == 0; }
+		public boolean isInfinite() { return isAdminStock() && expiresAt == Long.MAX_VALUE; }
+		public int purchaseCount() { return unitCount > 0 ? unitCount : count; }
+	}
+	public record Purchase(Listing listing, long deliveryListingId, int count) {}
 	public record Claim(long id, long listingId, String owner, String reason, String status,
 	                    String format, byte[] payload) {}
 	public record Page<T>(List<T> rows, boolean hasNext) {}
@@ -40,7 +48,8 @@ public final class AuctionStore {
 			stmt.executeUpdate("CREATE TABLE IF NOT EXISTS wallet_ah_listings (id " + id
 				+ ", seller_uuid VARCHAR(36) NOT NULL, item_id VARCHAR(255) NOT NULL, item_count INTEGER NOT NULL, price INTEGER NOT NULL"
 				+ ", status VARCHAR(24) NOT NULL, item_format VARCHAR(32) NOT NULL, item_payload " + blob + " NOT NULL"
-				+ ", search_name VARCHAR(255), buyer_uuid VARCHAR(36), created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, completed_at BIGINT)" + engine);
+				+ ", search_name VARCHAR(255), buyer_uuid VARCHAR(36), created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, completed_at BIGINT"
+				+ ", unit_count INTEGER NOT NULL DEFAULT 0, parent_id BIGINT, sold_units BIGINT NOT NULL DEFAULT 0)" + engine);
 			stmt.executeUpdate("CREATE TABLE IF NOT EXISTS wallet_ah_claims (id " + id
 				+ ", listing_id BIGINT NOT NULL UNIQUE, owner_uuid VARCHAR(36) NOT NULL, reason VARCHAR(16) NOT NULL"
 				+ ", status VARCHAR(16) NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)" + engine);
@@ -49,22 +58,32 @@ public final class AuctionStore {
 				+ ", detail VARCHAR(255), created_at BIGINT NOT NULL)" + engine);
 			if (mysql) verifyTransactionalTables(conn);
 			int version = schemaVersion(conn);
-			if (version != 0 && version != 1 && version != 2) {
+			if (version < 0 || version > 3) {
 				throw new SQLException("Unsupported WalletAuction schema: " + version);
 			}
 			if (!hasColumn(conn, "wallet_ah_listings", "search_name")) {
 				stmt.executeUpdate("ALTER TABLE wallet_ah_listings ADD COLUMN search_name VARCHAR(255)");
 			}
+			if (!hasColumn(conn, "wallet_ah_listings", "unit_count")) {
+				stmt.executeUpdate("ALTER TABLE wallet_ah_listings ADD COLUMN unit_count INTEGER NOT NULL DEFAULT 0");
+			}
+			if (!hasColumn(conn, "wallet_ah_listings", "parent_id")) {
+				stmt.executeUpdate("ALTER TABLE wallet_ah_listings ADD COLUMN parent_id BIGINT");
+			}
+			if (!hasColumn(conn, "wallet_ah_listings", "sold_units")) {
+				stmt.executeUpdate("ALTER TABLE wallet_ah_listings ADD COLUMN sold_units BIGINT NOT NULL DEFAULT 0");
+			}
 			if (version == 0) {
-				try (PreparedStatement insert = conn.prepareStatement("INSERT INTO wallet_ah_schema (version) VALUES (2)")) {
+				try (PreparedStatement insert = conn.prepareStatement("INSERT INTO wallet_ah_schema (version) VALUES (3)")) {
 					insert.executeUpdate();
 				}
-			} else if (version == 1) {
-				stmt.executeUpdate("UPDATE wallet_ah_schema SET version = 2 WHERE version = 1");
+			} else if (version < 3) {
+				stmt.executeUpdate("UPDATE wallet_ah_schema SET version = 3 WHERE version < 3");
 			}
 			createIndex(conn, stmt, "wallet_ah_active_time", "wallet_ah_listings", "status, expires_at, created_at, id");
 			createIndex(conn, stmt, "wallet_ah_active_price", "wallet_ah_listings", "status, price, id");
 			createIndex(conn, stmt, "wallet_ah_seller_time", "wallet_ah_listings", "seller_uuid, created_at, id");
+			createIndex(conn, stmt, "wallet_ah_parent", "wallet_ah_listings", "parent_id, id");
 			return true;
 		} catch (SQLException e) {
 			WalletAuction.LOGGER.error("[WalletAuction] Migration failed", e);
@@ -156,6 +175,34 @@ public final class AuctionStore {
 		});
 	}
 
+	public long createAdminListing(String actor, String itemId, int stock, int unitCount, int price,
+	                               String format, byte[] payload, long expiresAt) throws SQLException {
+		return WalletApi.withTransaction(conn -> {
+			try (PreparedStatement stmt = conn.prepareStatement(
+				"INSERT INTO wallet_ah_listings (seller_uuid,item_id,item_count,unit_count,price,status,item_format,item_payload,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+				Statement.RETURN_GENERATED_KEYS)) {
+				stmt.setString(1, SERVER_UUID);
+				stmt.setString(2, itemId);
+				stmt.setInt(3, stock);
+				stmt.setInt(4, unitCount);
+				stmt.setInt(5, price);
+				stmt.setString(6, "ACTIVE");
+				stmt.setString(7, format);
+				stmt.setBytes(8, payload);
+				stmt.setLong(9, System.currentTimeMillis());
+				stmt.setLong(10, expiresAt);
+				stmt.executeUpdate();
+				try (ResultSet keys = stmt.getGeneratedKeys()) {
+					if (!keys.next()) throw new SQLException("Listing ID unavailable");
+					long listingId = keys.getLong(1);
+					audit(conn, listingId, "ADMIN_SELL", actor,
+						"stock=" + stock + " unit=" + unitCount + " infinite=" + (stock == 0));
+					return listingId;
+				}
+			}
+		});
+	}
+
 	public void activate(long id, String seller) throws SQLException {
 		WalletApi.withTransaction(conn -> {
 			if (changeStatus(conn, id, seller, "PENDING_DEPOSIT", "ACTIVE", false) != 1) throw new Rejected("Listing is no longer pending.");
@@ -171,12 +218,13 @@ public final class AuctionStore {
 		});
 	}
 
-	public Listing buy(long id, String buyer) throws SQLException {
+	public Purchase buy(long id, String buyer) throws SQLException {
 		return WalletApi.withTransaction(conn -> {
 			Listing listing = listing(conn, id);
 			if (listing == null || !listing.status.equals("ACTIVE")) throw new Rejected("Listing is unavailable.");
 			if (listing.seller.equals(buyer)) throw new Rejected("You cannot buy your own listing.");
 			if (listing.expiresAt <= System.currentTimeMillis()) throw new Rejected("Listing has expired.");
+			if (listing.isAdminStock()) return buyAdminStock(conn, listing, buyer);
 			try (PreparedStatement stmt = conn.prepareStatement(
 				"UPDATE wallet_ah_listings SET status = 'SOLD', buyer_uuid = ?, completed_at = ? WHERE id = ? AND status = 'ACTIVE' AND expires_at > ?")) {
 				stmt.setString(1, buyer);
@@ -191,8 +239,61 @@ public final class AuctionStore {
 			WalletApi.recordHistory(conn, buyer, "AH_BUY", -listing.price, listing.seller, "Auction #" + id);
 			WalletApi.recordHistory(conn, listing.seller, "AH_SELL", listing.price, buyer, "Auction #" + id);
 			audit(conn, id, "BUY", buyer, null);
-			return listing;
+			return new Purchase(listing, id, listing.count);
 		});
+	}
+
+	private Purchase buyAdminStock(Connection conn, Listing listing, String buyer) throws SQLException {
+		int count = listing.purchaseCount();
+		if (count < 1 || (!listing.isInfinite() && count > listing.count)) throw new Rejected("Listing stock is unavailable.");
+		int remaining = listing.isInfinite() ? 0 : listing.count - count;
+		boolean soldOut = !listing.isInfinite() && remaining == 0;
+		try (PreparedStatement stmt = conn.prepareStatement(
+			"UPDATE wallet_ah_listings SET item_count = ?, status = ?, sold_units = sold_units + ?, buyer_uuid = ?, completed_at = ? "
+				+ "WHERE id = ? AND seller_uuid = ? AND parent_id IS NULL AND status = 'ACTIVE' AND expires_at > ? AND item_count = ?")) {
+			stmt.setInt(1, remaining);
+			stmt.setString(2, soldOut ? "SOLD" : "ACTIVE");
+			stmt.setInt(3, count);
+			if (soldOut) stmt.setString(4, buyer);
+			else stmt.setNull(4, Types.VARCHAR);
+			if (soldOut) stmt.setLong(5, System.currentTimeMillis());
+			else stmt.setNull(5, Types.BIGINT);
+			stmt.setLong(6, listing.id);
+			stmt.setString(7, SERVER_UUID);
+			stmt.setLong(8, System.currentTimeMillis());
+			stmt.setInt(9, listing.count);
+			if (stmt.executeUpdate() != 1) throw new Rejected("Listing changed. Try again.");
+		}
+		if (!WalletApi.debit(conn, buyer, listing.price)) throw new Rejected("Insufficient balance.");
+		WalletApi.credit(conn, SERVER_UUID, listing.price);
+		long deliveryListingId;
+		try (PreparedStatement stmt = conn.prepareStatement(
+			"INSERT INTO wallet_ah_listings (seller_uuid,item_id,item_count,price,status,item_format,item_payload,buyer_uuid,created_at,expires_at,completed_at,parent_id) "
+				+ "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
+			long now = System.currentTimeMillis();
+			stmt.setString(1, SERVER_UUID);
+			stmt.setString(2, listing.itemId);
+			stmt.setInt(3, count);
+			stmt.setInt(4, listing.price);
+			stmt.setString(5, "SOLD");
+			stmt.setString(6, listing.format);
+			stmt.setBytes(7, listing.payload);
+			stmt.setString(8, buyer);
+			stmt.setLong(9, now);
+			stmt.setLong(10, listing.expiresAt);
+			stmt.setLong(11, now);
+			stmt.setLong(12, listing.id);
+			stmt.executeUpdate();
+			try (ResultSet keys = stmt.getGeneratedKeys()) {
+				if (!keys.next()) throw new SQLException("Delivery listing ID unavailable");
+				deliveryListingId = keys.getLong(1);
+			}
+		}
+		createClaim(conn, deliveryListingId, buyer, "PURCHASE");
+		WalletApi.recordHistory(conn, buyer, "AH_BUY", -listing.price, SERVER_UUID, "Auction #" + listing.id + " x" + count);
+		WalletApi.recordHistory(conn, SERVER_UUID, "AH_SELL", listing.price, buyer, "Auction #" + listing.id + " x" + count);
+		audit(conn, listing.id, "BUY_UNIT", buyer, "x" + count + " delivery=" + deliveryListingId);
+		return new Purchase(listing, deliveryListingId, count);
 	}
 
 	public void cancel(long id, String seller) throws SQLException {
@@ -200,6 +301,20 @@ public final class AuctionStore {
 			if (changeStatus(conn, id, seller, "ACTIVE", "CANCELLED", true) != 1) throw new Rejected("Active listing not found.");
 			createClaim(conn, id, seller, "RETURN");
 			audit(conn, id, "CANCEL", seller, null);
+			return null;
+		});
+	}
+
+	public void cancelAdmin(long id, String actor) throws SQLException {
+		WalletApi.withTransaction(conn -> {
+			try (PreparedStatement stmt = conn.prepareStatement(
+				"UPDATE wallet_ah_listings SET status = 'CANCELLED', completed_at = ? WHERE id = ? AND seller_uuid = ? AND parent_id IS NULL AND status = 'ACTIVE'")) {
+				stmt.setLong(1, System.currentTimeMillis());
+				stmt.setLong(2, id);
+				stmt.setString(3, SERVER_UUID);
+				if (stmt.executeUpdate() != 1) throw new Rejected("Active server listing not found.");
+			}
+			audit(conn, id, "ADMIN_CANCEL", actor, null);
 			return null;
 		});
 	}
@@ -227,7 +342,7 @@ public final class AuctionStore {
 					stmt.setLong(3, now);
 					if (stmt.executeUpdate() != 1) return false;
 				}
-				createClaim(conn, id, listing.seller, "RETURN");
+				if (!listing.isAdminStock()) createClaim(conn, id, listing.seller, "RETURN");
 				audit(conn, id, "EXPIRE", null, null);
 				return true;
 			})) changed++;
@@ -335,7 +450,8 @@ public final class AuctionStore {
 	private Listing readListing(ResultSet rows) throws SQLException {
 		return new Listing(rows.getLong("id"), rows.getString("seller_uuid"), rows.getString("item_id"),
 			rows.getInt("item_count"), rows.getInt("price"), rows.getString("status"),
-			rows.getLong("expires_at"), rows.getString("buyer_uuid"), rows.getString("item_format"), rows.getBytes("item_payload"));
+			rows.getLong("expires_at"), rows.getString("buyer_uuid"), rows.getString("item_format"), rows.getBytes("item_payload"),
+			rows.getInt("unit_count"), rows.getLong("parent_id"), rows.getLong("sold_units"));
 	}
 
 	public List<Claim> readyClaims(String owner, int limit) throws SQLException {
