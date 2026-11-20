@@ -32,6 +32,13 @@ public final class AuctionCommands {
 				.executes(ctx -> sell(ctx, IntegerArgumentType.getInteger(ctx, "price"), -1))
 				.then(Commands.argument("amount", IntegerArgumentType.integer(1)).executes(ctx -> sell(ctx,
 					IntegerArgumentType.getInteger(ctx, "price"), IntegerArgumentType.getInteger(ctx, "amount"))))))
+			.then(Commands.literal("stock").then(Commands.argument("price", IntegerArgumentType.integer(1))
+				.executes(ctx -> stock(ctx, IntegerArgumentType.getInteger(ctx, "price"), 1))
+				.then(Commands.argument("bundle", IntegerArgumentType.integer(1)).executes(ctx -> stock(ctx,
+					IntegerArgumentType.getInteger(ctx, "price"), IntegerArgumentType.getInteger(ctx, "bundle"))))))
+			.then(Commands.literal("restock").then(Commands.argument("id", LongArgumentType.longArg(1))
+				.executes(ctx -> restock(ctx, false))
+				.then(Commands.literal("all").executes(ctx -> restock(ctx, true)))))
 			.then(Commands.literal("admin").requires(src -> src.hasPermission(2))
 				.then(Commands.literal("sell").then(Commands.argument("price", IntegerArgumentType.integer(1))
 					.then(Commands.argument("amount", IntegerArgumentType.integer(0))
@@ -95,7 +102,7 @@ public final class AuctionCommands {
 			if (rows.isEmpty()) say(ctx, "No active listings.");
 			for (AuctionStore.Listing row : rows) say(ctx, "#" + row.id() + " " + row.itemId() + " x" + row.purchaseCount()
 				+ " - $" + row.price() + " by " + WalletApi.playerName(ctx.getSource().getServer(), row.seller())
-				+ (row.isInfinite() ? " (unlimited)" : row.isAdminStock() ? " (" + row.count() + " left)" : ""));
+				+ (row.isInfinite() ? " (unlimited)" : row.isStock() ? " (" + row.count() + " left)" : ""));
 			return 1;
 		} catch (SQLException error) { return dbError(ctx, error); }
 	}
@@ -106,6 +113,30 @@ public final class AuctionCommands {
 		try {
 			long id = AuctionActions.sell(player, price, amount);
 			say(ctx, "Listed held item as auction #" + id + " for $" + price + ".");
+			return 1;
+		} catch (AuctionActions.ActionFailure error) { fail(ctx, error.getMessage()); return 0; }
+		catch (SQLException error) { return dbError(ctx, error); }
+	}
+
+	private static int stock(CommandContext<CommandSourceStack> ctx, int price, int bundle) {
+		ServerPlayer player = player(ctx);
+		if (player == null) return 0;
+		try {
+			long id = AuctionActions.sellStock(player, price, bundle);
+			say(ctx, "Created stock listing #" + id + ": $" + price + " per x" + bundle
+				+ ". Add more with /wallet ah restock " + id + " all.");
+			return 1;
+		} catch (AuctionActions.ActionFailure error) { fail(ctx, error.getMessage()); return 0; }
+		catch (SQLException error) { return dbError(ctx, error); }
+	}
+
+	private static int restock(CommandContext<CommandSourceStack> ctx, boolean all) {
+		ServerPlayer player = player(ctx);
+		if (player == null) return 0;
+		long id = LongArgumentType.getLong(ctx, "id");
+		try {
+			int added = AuctionActions.restock(player, id, all);
+			say(ctx, "Added x" + added + " to stock listing #" + id + ". Its expiry was refreshed.");
 			return 1;
 		} catch (AuctionActions.ActionFailure error) { fail(ctx, error.getMessage()); return 0; }
 		catch (SQLException error) { return dbError(ctx, error); }

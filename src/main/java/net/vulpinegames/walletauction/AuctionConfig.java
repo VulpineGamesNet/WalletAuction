@@ -13,6 +13,8 @@ public final class AuctionConfig {
 	public int maxItemBytes = 1_048_576;
 	public int guiPageSize = 28;
 	public int guiRefreshTicks = 200;
+	/** Most stock one player stock listing may hold, in full stacks of its item. */
+	public int maxStockStacks = 27;
 	public List<String> blockedItems = List.of();
 
 	public static AuctionConfig load(Path configDir) {
@@ -24,6 +26,7 @@ public final class AuctionConfig {
 			if (config == null || config.maxActiveListings < 1 || config.listingDurationSeconds < 60
 				|| config.maxPrice < 1 || config.maxItemBytes < 1024 || config.guiPageSize < 1 || config.guiPageSize > 28
 				|| config.guiRefreshTicks < 100 || config.guiRefreshTicks > 1200
+				|| config.maxStockStacks < 1 || config.maxStockStacks > 1728
 				|| config.blockedItems == null) {
 				throw new IllegalArgumentException("Invalid auction limits");
 			}

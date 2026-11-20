@@ -69,6 +69,15 @@ public final class WalletAuction {
 		} catch (Exception e) {
 			LOGGER.error("[WalletAuction] Expiry sweep failed: {}", e.toString());
 		}
+		try {
+			if (runningServer != null) AuctionActions.expireStock(runningServer, System.currentTimeMillis(), 20);
+		} catch (Exception e) {
+			LOGGER.error("[WalletAuction] Stock expiry sweep failed: {}", e.toString());
+		}
+	}
+
+	public static void onPlayerLogin(ServerPlayer player) {
+		if (config != null) AuctionActions.remindOutOfStock(player);
 	}
 
 	public static boolean reloadConfig() {

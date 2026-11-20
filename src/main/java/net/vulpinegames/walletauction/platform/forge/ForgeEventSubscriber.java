@@ -2,8 +2,10 @@ package net.vulpinegames.walletauction.platform.forge;
 
 //? forge {
 
-/*import net.minecraftforge.event.RegisterCommandsEvent;
+/*import net.minecraft.server.level.ServerPlayer;
+import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -32,6 +34,11 @@ public class ForgeEventSubscriber {
 	@SubscribeEvent
 	public static void onServerTick(TickEvent.ServerTickEvent event) {
 		if (event.phase == TickEvent.Phase.END) WalletAuction.onServerTick();
+	}
+
+	@SubscribeEvent
+	public static void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
+		if (event.getEntity() instanceof ServerPlayer player) WalletAuction.onPlayerLogin(player);
 	}
 }
 *///?}

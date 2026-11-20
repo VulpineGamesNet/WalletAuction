@@ -145,22 +145,35 @@ public final class AuctionMenu extends AbstractContainerMenu {
 
 	private void handleListing(int slot) {
 		if (slot == 45) { view = returnView; render(); return; }
-		if (slot != 49) return;
+		if (slot != 49 && slot != 51) return;
 		try {
 			AuctionStore.Listing listing = WalletAuction.store().listing(selectedId);
-			if (listing == null || !listing.status().equals("ACTIVE") || listing.expiresAt() <= System.currentTimeMillis()) {
+			if (listing == null || !usable(listing)) {
 				tell(owner, "This listing is no longer available.");
 				view = returnView;
 				render();
 				return;
 			}
-			if (listing.seller().equals(owner.getStringUUID())) {
+			boolean own = listing.seller().equals(owner.getStringUUID());
+			if (slot == 51) {
+				if (!own || !listing.isPlayerStock()) return;
+				int added = AuctionActions.restock(owner, selectedId, true);
+				tell(owner, "Added x" + added + " to stock listing #" + selectedId + ". Its expiry was refreshed.");
+				render();
+				return;
+			}
+			if (own) {
 				AuctionActions.cancel(owner, selectedId);
 				tell(owner, "Cancelled listing #" + selectedId + ".");
 			} else {
 				AuctionStore.Purchase bought = AuctionActions.buy(owner, selectedId);
 				tell(owner, "Bought x" + bought.count() + " from listing #" + selectedId
 					+ " for $" + bought.listing().price() + ".");
+				// Stock that is not exhausted stays open, so the buyer can click again for another bundle.
+				if (listing.isStock() && (listing.isInfinite() || bought.remaining() > 0)) {
+					render();
+					return;
+				}
 			}
 			listingIcons.remove(selectedId);
 			view = returnView;
@@ -172,6 +185,17 @@ public final class AuctionMenu extends AbstractContainerMenu {
 			databaseError(error);
 			render();
 		}
+	}
+
+	/** Whether the viewer can act on a listing: buy an active one, or manage their own empty stock listing. */
+	private boolean usable(AuctionStore.Listing listing) {
+		if (listing.expiresAt() <= System.currentTimeMillis()) return false;
+		if (listing.status().equals("ACTIVE")) return true;
+		return listing.isPlayerStock() && listing.isOpen() && listing.seller().equals(owner.getStringUUID());
+	}
+
+	private static String status(AuctionStore.Listing listing) {
+		return listing.status().replace('_', ' ');
 	}
 
 	private void render() {
@@ -229,7 +253,8 @@ public final class AuctionMenu extends AbstractContainerMenu {
 			display.setItem(37, GuiItems.button(Items.HOPPER, "Sort: " + sort.name().replace('_', ' '), "Click to change sort order."));
 		}
 		display.setItem(40, GuiItems.button(Items.PAPER, label + " · page " + page,
-			"Hold an item and use /wallet ah sell <price> [amount] to list it."));
+			"Hold an item and use /wallet ah sell <price> [amount] to list it.",
+			"Use /wallet ah stock <price> [bundle] for a listing you can restock."));
 		if (page > 1) display.setItem(45, GuiItems.button(Items.ARROW, "Previous page"));
 		display.setItem(47, view == View.BROWSE
 			? GuiItems.button(Items.ENDER_CHEST, "My listings")
@@ -248,15 +273,22 @@ public final class AuctionMenu extends AbstractContainerMenu {
 				WalletApi.playerName(owner.getServer(), listing.seller())));
 			display.setItem(22, GuiItems.button(Items.GOLD_INGOT, "Price: $" + listing.price() + " for x" + listing.purchaseCount(),
 				"Your balance: $" + WalletApi.getBalance(owner.getStringUUID())));
-			display.setItem(24, GuiItems.button(Items.CLOCK, "Status: " + listing.status(),
+			display.setItem(24, GuiItems.button(Items.CLOCK, "Status: " + status(listing),
 				listing.isInfinite() ? "Unlimited stock" : "Stock remaining: x" + listing.count(),
 				"Expires in " + remaining(listing.expiresAt())));
 			display.setItem(31, GuiItems.button(Items.PAPER, "Listing #" + listing.id()));
-			if (listing.status().equals("ACTIVE") && listing.expiresAt() > System.currentTimeMillis()) {
-				String action = listing.seller().equals(owner.getStringUUID()) ? "Cancel listing"
-					: "Buy x" + listing.purchaseCount() + " for $" + listing.price();
+			if (usable(listing)) {
+				boolean own = listing.seller().equals(owner.getStringUUID());
+				String action = !own ? "Buy x" + listing.purchaseCount() + " for $" + listing.price()
+					: listing.isPlayerStock() && listing.count() > 0 ? "Cancel listing and return x" + listing.count()
+					: "Cancel listing";
 				display.setItem(49, GuiItems.button(Items.LIME_STAINED_GLASS_PANE, action,
 					"Click to complete this action."));
+				if (own && listing.isPlayerStock()) {
+					display.setItem(51, GuiItems.button(Items.HOPPER, "Restock from inventory",
+						"Adds matching items you carry, in bundles of x" + listing.unitCount() + ".",
+						"Restocking refreshes the expiry time."));
+				}
 			}
 		}
 		display.setItem(45, GuiItems.button(Items.ARROW, "Back"));
@@ -279,18 +311,18 @@ public final class AuctionMenu extends AbstractContainerMenu {
 			}
 			ItemStack icon = item.copy();
 			icon.setCount(listing.purchaseCount());
-			if (!listing.isAdminStock()) return GuiItems.withLore(icon,
+			if (!listing.isStock()) return GuiItems.withLore(icon,
 				"Price: $" + listing.price(),
 				"Seller: " + WalletApi.playerName(owner.getServer(), listing.seller()),
 				"Expires in: " + remaining(listing.expiresAt()),
-				"Status: " + listing.status(),
+				"Status: " + status(listing),
 				"Click to inspect");
 			return GuiItems.withLore(icon,
 				"Price: $" + listing.price() + " per x" + listing.purchaseCount(),
 				listing.isInfinite() ? "Stock: Unlimited" : "Stock: x" + listing.count() + " remaining",
 				"Seller: " + WalletApi.playerName(owner.getServer(), listing.seller()),
 				"Expires in: " + remaining(listing.expiresAt()),
-				"Status: " + listing.status(),
+				"Status: " + status(listing),
 				"Click to inspect");
 		} catch (IOException error) {
 			WalletAuction.LOGGER.warn("[WalletAuction] Cannot render listing #{}: {}", listing.id(), error.toString());

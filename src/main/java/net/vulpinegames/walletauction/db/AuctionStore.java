@@ -16,11 +16,17 @@ public final class AuctionStore {
 	public record Listing(long id, String seller, String itemId, int count, int price, String status,
 	                      long expiresAt, String buyer, String format, byte[] payload,
 	                      int unitCount, long parentId, long soldUnits) {
+		public boolean isStock() { return unitCount > 0 && parentId == 0; }
 		public boolean isAdminStock() { return SERVER_UUID.equals(seller) && parentId == 0; }
+		public boolean isPlayerStock() { return isStock() && !SERVER_UUID.equals(seller); }
+		public boolean isOpen() { return status.equals("ACTIVE") || status.equals("OUT_OF_STOCK"); }
 		public boolean isInfinite() { return isAdminStock() && expiresAt == Long.MAX_VALUE; }
 		public int purchaseCount() { return unitCount > 0 ? unitCount : count; }
 	}
-	public record Purchase(Listing listing, long deliveryListingId, int count) {}
+	/** {@code remaining} is the stock left after the purchase; {@code soldOut} marks a player stock listing that just ran out. */
+	public record Purchase(Listing listing, long deliveryListingId, int count, int remaining, boolean soldOut) {}
+	/** One stack of stock handed back to the seller: its size and the item encoded at that size. */
+	public record Part(int count, byte[] payload) {}
 	public record Claim(long id, long listingId, String owner, String reason, String status,
 	                    String format, byte[] payload) {}
 	public record Page<T>(List<T> rows, boolean hasNext) {}
@@ -37,6 +43,9 @@ public final class AuctionStore {
 	public static final class Rejected extends SQLException {
 		public Rejected(String message) { super(message); }
 	}
+	/** A seller's own view: open listings first, so an empty stock listing is not buried under old sales. */
+	private static final String MINE_ORDER =
+		"CASE WHEN status IN ('ACTIVE','OUT_OF_STOCK') THEN 0 ELSE 1 END, created_at DESC, id DESC";
 
 	public boolean migrate() {
 		try (Connection conn = WalletApi.connection(); Statement stmt = conn.createStatement()) {
@@ -143,32 +152,34 @@ public final class AuctionStore {
 		}
 	}
 
-	public long createPending(String seller, String itemId, int count, int price, String format,
+	/** {@code unitCount} is 0 for a lot sold whole, or the bundle size of a stock listing holding {@code count} items. */
+	public long createPending(String seller, String itemId, int count, int unitCount, int price, String format,
 	                          byte[] payload, long expiresAt, int maxListings) throws SQLException {
 		return WalletApi.withTransaction(conn -> {
-			try (PreparedStatement check = conn.prepareStatement("SELECT COUNT(*) FROM wallet_ah_listings WHERE seller_uuid = ? AND status IN ('ACTIVE','PENDING_DEPOSIT','REVIEW')")) {
+			try (PreparedStatement check = conn.prepareStatement("SELECT COUNT(*) FROM wallet_ah_listings WHERE seller_uuid = ? AND parent_id IS NULL AND status IN ('ACTIVE','PENDING_DEPOSIT','REVIEW','OUT_OF_STOCK')")) {
 				check.setString(1, seller);
 				try (ResultSet rows = check.executeQuery()) {
 					if (rows.next() && rows.getInt(1) >= maxListings) throw new Rejected("You have reached your listing limit.");
 				}
 			}
 			try (PreparedStatement stmt = conn.prepareStatement(
-				"INSERT INTO wallet_ah_listings (seller_uuid,item_id,item_count,price,status,item_format,item_payload,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
+				"INSERT INTO wallet_ah_listings (seller_uuid,item_id,item_count,unit_count,price,status,item_format,item_payload,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
 				Statement.RETURN_GENERATED_KEYS)) {
 				stmt.setString(1, seller);
 				stmt.setString(2, itemId);
 				stmt.setInt(3, count);
-				stmt.setInt(4, price);
-				stmt.setString(5, "PENDING_DEPOSIT");
-				stmt.setString(6, format);
-				stmt.setBytes(7, payload);
-				stmt.setLong(8, System.currentTimeMillis());
-				stmt.setLong(9, expiresAt);
+				stmt.setInt(4, unitCount);
+				stmt.setInt(5, price);
+				stmt.setString(6, "PENDING_DEPOSIT");
+				stmt.setString(7, format);
+				stmt.setBytes(8, payload);
+				stmt.setLong(9, System.currentTimeMillis());
+				stmt.setLong(10, expiresAt);
 				stmt.executeUpdate();
 				try (ResultSet keys = stmt.getGeneratedKeys()) {
 					if (!keys.next()) throw new SQLException("Listing ID unavailable");
 					long listingId = keys.getLong(1);
-					audit(conn, listingId, "PENDING_DEPOSIT", seller, null);
+					audit(conn, listingId, "PENDING_DEPOSIT", seller, unitCount > 0 ? "stock=" + count + " unit=" + unitCount : null);
 					return listingId;
 				}
 			}
@@ -218,13 +229,14 @@ public final class AuctionStore {
 		});
 	}
 
-	public Purchase buy(long id, String buyer) throws SQLException {
+	/** {@code emptyExpiresAt} becomes the expiry of a player stock listing that this purchase empties. */
+	public Purchase buy(long id, String buyer, long emptyExpiresAt) throws SQLException {
 		return WalletApi.withTransaction(conn -> {
 			Listing listing = listing(conn, id);
 			if (listing == null || !listing.status.equals("ACTIVE")) throw new Rejected("Listing is unavailable.");
 			if (listing.seller.equals(buyer)) throw new Rejected("You cannot buy your own listing.");
 			if (listing.expiresAt <= System.currentTimeMillis()) throw new Rejected("Listing has expired.");
-			if (listing.isAdminStock()) return buyAdminStock(conn, listing, buyer);
+			if (listing.isStock()) return buyStock(conn, listing, buyer, emptyExpiresAt);
 			try (PreparedStatement stmt = conn.prepareStatement(
 				"UPDATE wallet_ah_listings SET status = 'SOLD', buyer_uuid = ?, completed_at = ? WHERE id = ? AND status = 'ACTIVE' AND expires_at > ?")) {
 				stmt.setString(1, buyer);
@@ -239,65 +251,147 @@ public final class AuctionStore {
 			WalletApi.recordHistory(conn, buyer, "AH_BUY", -listing.price, listing.seller, "Auction #" + id);
 			WalletApi.recordHistory(conn, listing.seller, "AH_SELL", listing.price, buyer, "Auction #" + id);
 			audit(conn, id, "BUY", buyer, null);
-			return new Purchase(listing, id, listing.count);
+			return new Purchase(listing, id, listing.count, 0, false);
 		});
 	}
 
-	private Purchase buyAdminStock(Connection conn, Listing listing, String buyer) throws SQLException {
+	/**
+	 * Sells one bundle from a server or player stock listing. The last bundle of a server listing closes it as
+	 * SOLD; the last bundle of a player listing leaves it OUT_OF_STOCK so the seller can restock it.
+	 */
+	private Purchase buyStock(Connection conn, Listing listing, String buyer, long emptyExpiresAt) throws SQLException {
 		int count = listing.purchaseCount();
 		if (count < 1 || (!listing.isInfinite() && count > listing.count)) throw new Rejected("Listing stock is unavailable.");
 		int remaining = listing.isInfinite() ? 0 : listing.count - count;
 		boolean soldOut = !listing.isInfinite() && remaining == 0;
+		boolean restockable = soldOut && listing.isPlayerStock();
+		boolean closed = soldOut && !restockable;
+		long now = System.currentTimeMillis();
 		try (PreparedStatement stmt = conn.prepareStatement(
-			"UPDATE wallet_ah_listings SET item_count = ?, status = ?, sold_units = sold_units + ?, buyer_uuid = ?, completed_at = ? "
+			"UPDATE wallet_ah_listings SET item_count = ?, status = ?, sold_units = sold_units + ?, buyer_uuid = ?, completed_at = ?, expires_at = ? "
 				+ "WHERE id = ? AND seller_uuid = ? AND parent_id IS NULL AND status = 'ACTIVE' AND expires_at > ? AND item_count = ?")) {
 			stmt.setInt(1, remaining);
-			stmt.setString(2, soldOut ? "SOLD" : "ACTIVE");
+			stmt.setString(2, restockable ? "OUT_OF_STOCK" : closed ? "SOLD" : "ACTIVE");
 			stmt.setInt(3, count);
-			if (soldOut) stmt.setString(4, buyer);
+			if (closed) stmt.setString(4, buyer);
 			else stmt.setNull(4, Types.VARCHAR);
-			if (soldOut) stmt.setLong(5, System.currentTimeMillis());
+			if (closed) stmt.setLong(5, now);
 			else stmt.setNull(5, Types.BIGINT);
-			stmt.setLong(6, listing.id);
-			stmt.setString(7, SERVER_UUID);
-			stmt.setLong(8, System.currentTimeMillis());
-			stmt.setInt(9, listing.count);
+			stmt.setLong(6, restockable ? emptyExpiresAt : listing.expiresAt);
+			stmt.setLong(7, listing.id);
+			stmt.setString(8, listing.seller);
+			stmt.setLong(9, now);
+			stmt.setInt(10, listing.count);
 			if (stmt.executeUpdate() != 1) throw new Rejected("Listing changed. Try again.");
 		}
 		if (!WalletApi.debit(conn, buyer, listing.price)) throw new Rejected("Insufficient balance.");
-		WalletApi.credit(conn, SERVER_UUID, listing.price);
-		long deliveryListingId;
+		WalletApi.credit(conn, listing.seller, listing.price);
+		long deliveryListingId = insertChild(conn, listing, count, "SOLD", listing.payload, buyer, now);
+		createClaim(conn, deliveryListingId, buyer, "PURCHASE");
+		WalletApi.recordHistory(conn, buyer, "AH_BUY", -listing.price, listing.seller, "Auction #" + listing.id + " x" + count);
+		WalletApi.recordHistory(conn, listing.seller, "AH_SELL", listing.price, buyer, "Auction #" + listing.id + " x" + count);
+		audit(conn, listing.id, "BUY_UNIT", buyer, "x" + count + " delivery=" + deliveryListingId);
+		return new Purchase(listing, deliveryListingId, count, remaining, restockable);
+	}
+
+	/** Inserts a closed row under a stock listing; its claim delivers exactly {@code payload}. */
+	private long insertChild(Connection conn, Listing parent, int count, String status, byte[] payload,
+	                         String buyer, long now) throws SQLException {
 		try (PreparedStatement stmt = conn.prepareStatement(
 			"INSERT INTO wallet_ah_listings (seller_uuid,item_id,item_count,price,status,item_format,item_payload,buyer_uuid,created_at,expires_at,completed_at,parent_id) "
 				+ "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
-			long now = System.currentTimeMillis();
-			stmt.setString(1, SERVER_UUID);
-			stmt.setString(2, listing.itemId);
+			stmt.setString(1, parent.seller);
+			stmt.setString(2, parent.itemId);
 			stmt.setInt(3, count);
-			stmt.setInt(4, listing.price);
-			stmt.setString(5, "SOLD");
-			stmt.setString(6, listing.format);
-			stmt.setBytes(7, listing.payload);
-			stmt.setString(8, buyer);
+			stmt.setInt(4, parent.price);
+			stmt.setString(5, status);
+			stmt.setString(6, parent.format);
+			stmt.setBytes(7, payload);
+			if (buyer != null) stmt.setString(8, buyer);
+			else stmt.setNull(8, Types.VARCHAR);
 			stmt.setLong(9, now);
-			stmt.setLong(10, listing.expiresAt);
+			stmt.setLong(10, parent.expiresAt);
 			stmt.setLong(11, now);
-			stmt.setLong(12, listing.id);
+			stmt.setLong(12, parent.id);
 			stmt.executeUpdate();
 			try (ResultSet keys = stmt.getGeneratedKeys()) {
 				if (!keys.next()) throw new SQLException("Delivery listing ID unavailable");
-				deliveryListingId = keys.getLong(1);
+				return keys.getLong(1);
 			}
 		}
-		createClaim(conn, deliveryListingId, buyer, "PURCHASE");
-		WalletApi.recordHistory(conn, buyer, "AH_BUY", -listing.price, SERVER_UUID, "Auction #" + listing.id + " x" + count);
-		WalletApi.recordHistory(conn, SERVER_UUID, "AH_SELL", listing.price, buyer, "Auction #" + listing.id + " x" + count);
-		audit(conn, listing.id, "BUY_UNIT", buyer, "x" + count + " delivery=" + deliveryListingId);
-		return new Purchase(listing, deliveryListingId, count);
+	}
+
+	/** Adds {@code count} items to a player's stock listing, reopens it if it was empty and replaces its expiry. */
+	public void restock(long id, String seller, int count, int maxStock, long expiresAt) throws SQLException {
+		WalletApi.withTransaction(conn -> {
+			try (PreparedStatement stmt = conn.prepareStatement(
+				"UPDATE wallet_ah_listings SET item_count = item_count + ?, status = 'ACTIVE', expires_at = ?, completed_at = NULL "
+					+ "WHERE id = ? AND seller_uuid = ? AND parent_id IS NULL AND unit_count > 0 "
+					+ "AND status IN ('ACTIVE','OUT_OF_STOCK') AND item_count + ? <= ?")) {
+				stmt.setInt(1, count);
+				stmt.setLong(2, expiresAt);
+				stmt.setLong(3, id);
+				stmt.setString(4, seller);
+				stmt.setInt(5, count);
+				stmt.setInt(6, maxStock);
+				if (stmt.executeUpdate() != 1) throw new Rejected("Stock listing is unavailable or full.");
+			}
+			audit(conn, id, "RESTOCK", seller, "+" + count);
+			return null;
+		});
+	}
+
+	/**
+	 * Closes a player's stock listing and queues its remaining stock for return, one child row and claim per
+	 * part. {@code expectedCount} must still be the stock, so a sale or restock in between rejects the close.
+	 */
+	public void closeStock(long id, String seller, int expectedCount, List<Part> parts, String status,
+	                       String action, String actor) throws SQLException {
+		WalletApi.withTransaction(conn -> {
+			Listing listing = listing(conn, id);
+			if (listing == null || !listing.isPlayerStock() || !listing.seller.equals(seller) || !listing.isOpen()) {
+				throw new Rejected("Active stock listing not found.");
+			}
+			int total = 0;
+			for (Part part : parts) total += part.count();
+			if (total != expectedCount) throw new SQLException("Stock return does not match listing #" + id);
+			long now = System.currentTimeMillis();
+			try (PreparedStatement stmt = conn.prepareStatement(
+				"UPDATE wallet_ah_listings SET status = ?, item_count = 0, completed_at = ? "
+					+ "WHERE id = ? AND seller_uuid = ? AND parent_id IS NULL AND unit_count > 0 "
+					+ "AND status IN ('ACTIVE','OUT_OF_STOCK') AND item_count = ?")) {
+				stmt.setString(1, status);
+				stmt.setLong(2, now);
+				stmt.setLong(3, id);
+				stmt.setString(4, seller);
+				stmt.setInt(5, expectedCount);
+				if (stmt.executeUpdate() != 1) throw new Rejected("Listing changed. Try again.");
+			}
+			for (Part part : parts) {
+				createClaim(conn, insertChild(conn, listing, part.count(), status, part.payload(), null, now), seller, "RETURN");
+			}
+			audit(conn, id, action, actor, "returned=" + total + " parts=" + parts.size());
+			return null;
+		});
+	}
+
+	/** Parks a player's stock listing for administrator review, for example when its item no longer decodes. */
+	public void quarantineStock(long id, String detail) throws SQLException {
+		WalletApi.withTransaction(conn -> {
+			try (PreparedStatement stmt = conn.prepareStatement(
+				"UPDATE wallet_ah_listings SET status = 'REVIEW' WHERE id = ? AND parent_id IS NULL AND unit_count > 0 AND status IN ('ACTIVE','OUT_OF_STOCK')")) {
+				stmt.setLong(1, id);
+				if (stmt.executeUpdate() == 1) audit(conn, id, "QUARANTINE", null, detail);
+			}
+			return null;
+		});
 	}
 
 	public void cancel(long id, String seller) throws SQLException {
 		WalletApi.withTransaction(conn -> {
+			Listing listing = listing(conn, id);
+			// A stock listing holds more than its payload; it is closed through closeStock.
+			if (listing == null || listing.isStock()) throw new Rejected("Active listing not found.");
 			if (changeStatus(conn, id, seller, "ACTIVE", "CANCELLED", true) != 1) throw new Rejected("Active listing not found.");
 			createClaim(conn, id, seller, "RETURN");
 			audit(conn, id, "CANCEL", seller, null);
@@ -319,12 +413,49 @@ public final class AuctionStore {
 		});
 	}
 
+	/** Player stock listings whose expiry has passed, stocked or empty. They are closed through closeStock. */
+	public List<Listing> expiringStock(long now, int limit) throws SQLException {
+		return WalletApi.transaction(conn -> {
+			List<Listing> found = new ArrayList<>();
+			try (PreparedStatement stmt = conn.prepareStatement(
+				"SELECT * FROM wallet_ah_listings WHERE status IN ('ACTIVE','OUT_OF_STOCK') AND expires_at <= ? "
+					+ "AND unit_count > 0 AND parent_id IS NULL AND seller_uuid <> ? ORDER BY expires_at LIMIT ?")) {
+				stmt.setLong(1, now);
+				stmt.setString(2, SERVER_UUID);
+				stmt.setInt(3, limit);
+				try (ResultSet rows = stmt.executeQuery()) {
+					while (rows.next()) found.add(readListing(rows));
+				}
+			}
+			return found;
+		});
+	}
+
+	/** A seller's empty stock listings, soonest to close first. */
+	public List<Listing> outOfStock(String seller, int limit) throws SQLException {
+		return WalletApi.transaction(conn -> {
+			List<Listing> found = new ArrayList<>();
+			try (PreparedStatement stmt = conn.prepareStatement(
+				"SELECT * FROM wallet_ah_listings WHERE seller_uuid = ? AND status = 'OUT_OF_STOCK' AND parent_id IS NULL ORDER BY expires_at LIMIT ?")) {
+				stmt.setString(1, seller);
+				stmt.setInt(2, limit);
+				try (ResultSet rows = stmt.executeQuery()) {
+					while (rows.next()) found.add(readListing(rows));
+				}
+			}
+			return found;
+		});
+	}
+
+	/** Expires lots and server listings. Player stock listings are left to expiringStock. */
 	public int expireBatch(long now, int limit) throws SQLException {
 		List<Long> ids = WalletApi.transaction(conn -> {
 			List<Long> found = new ArrayList<>();
-			try (PreparedStatement stmt = conn.prepareStatement("SELECT id FROM wallet_ah_listings WHERE status = 'ACTIVE' AND expires_at <= ? ORDER BY expires_at LIMIT ?")) {
+			try (PreparedStatement stmt = conn.prepareStatement("SELECT id FROM wallet_ah_listings WHERE status = 'ACTIVE' AND expires_at <= ? "
+				+ "AND NOT (unit_count > 0 AND parent_id IS NULL AND seller_uuid <> ?) ORDER BY expires_at LIMIT ?")) {
 				stmt.setLong(1, now);
-				stmt.setInt(2, limit);
+				stmt.setString(2, SERVER_UUID);
+				stmt.setInt(3, limit);
 				try (ResultSet rows = stmt.executeQuery()) {
 					while (rows.next()) found.add(rows.getLong(1));
 				}
@@ -372,14 +503,14 @@ public final class AuctionStore {
 	}
 
 	public List<Listing> mine(String seller, int page, int size) throws SQLException {
-		return list("SELECT * FROM wallet_ah_listings WHERE seller_uuid = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", seller, page, size);
+		return list("SELECT * FROM wallet_ah_listings WHERE seller_uuid = ? AND parent_id IS NULL ORDER BY " + MINE_ORDER + " LIMIT ? OFFSET ?", seller, page, size);
 	}
 
 	public Page<Listing> minePage(String seller, int page, int size) throws SQLException {
 		return WalletApi.transaction(conn -> {
 			List<Listing> found = new ArrayList<>();
 			try (PreparedStatement stmt = conn.prepareStatement(
-				"SELECT * FROM wallet_ah_listings WHERE seller_uuid = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")) {
+				"SELECT * FROM wallet_ah_listings WHERE seller_uuid = ? AND parent_id IS NULL ORDER BY " + MINE_ORDER + " LIMIT ? OFFSET ?")) {
 				stmt.setString(1, seller);
 				stmt.setInt(2, size + 1);
 				stmt.setInt(3, (page - 1) * size);
@@ -525,8 +656,13 @@ public final class AuctionStore {
 			Listing item = listing(conn, id);
 			if (item == null || !item.status.equals("REVIEW")) throw new Rejected("Listing is not pending review.");
 			switch (action) {
-				case "activate" -> { if (changeStatus(conn, id, item.seller, "REVIEW", "ACTIVE", false) != 1) throw new Rejected("Listing changed."); }
+				case "activate" -> {
+					String reopened = item.isPlayerStock() && item.count == 0 ? "OUT_OF_STOCK" : "ACTIVE";
+					if (changeStatus(conn, id, item.seller, "REVIEW", reopened, false) != 1) throw new Rejected("Listing changed.");
+				}
 				case "return" -> {
+					// One claim returns one payload, which for a stock listing is a single bundle.
+					if (item.isPlayerStock()) throw new Rejected("A stock listing cannot be returned from review. Activate it, then cancel it.");
 					if (changeStatus(conn, id, item.seller, "REVIEW", "CANCELLED", false) != 1) throw new Rejected("Listing changed.");
 					createClaim(conn, id, item.seller, "RETURN");
 				}
