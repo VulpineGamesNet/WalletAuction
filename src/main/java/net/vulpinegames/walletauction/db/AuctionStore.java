@@ -431,6 +431,23 @@ public final class AuctionStore {
 		});
 	}
 
+	/** A seller's stock listings that can be restocked: active or empty, oldest first. */
+	public List<Listing> openStock(String seller, int limit) throws SQLException {
+		return WalletApi.transaction(conn -> {
+			List<Listing> found = new ArrayList<>();
+			try (PreparedStatement stmt = conn.prepareStatement(
+				"SELECT * FROM wallet_ah_listings WHERE seller_uuid = ? AND parent_id IS NULL AND unit_count > 0 "
+					+ "AND status IN ('ACTIVE','OUT_OF_STOCK') ORDER BY id LIMIT ?")) {
+				stmt.setString(1, seller);
+				stmt.setInt(2, limit);
+				try (ResultSet rows = stmt.executeQuery()) {
+					while (rows.next()) found.add(readListing(rows));
+				}
+			}
+			return found;
+		});
+	}
+
 	/** A seller's empty stock listings, soonest to close first. */
 	public List<Listing> outOfStock(String seller, int limit) throws SQLException {
 		return WalletApi.transaction(conn -> {

@@ -176,11 +176,59 @@ public final class AuctionActions {
 		deliverForListing(player, id);
 	}
 
+	/** What a restock did: the listing, how many items went in, and its stock afterwards. */
+	public record Restocked(long id, String itemId, int added, int stock) {
+		public String message() {
+			return "Added x" + added + " " + itemId + " to stock listing #" + id + " (now x" + stock
+				+ " in stock). Its expiry was refreshed.";
+		}
+	}
+
+	/**
+	 * Restocks the player's own stock listing of the item they hold, so no listing number is needed. Fails
+	 * with an explanation when they hold nothing, have no listing for it, or have several to choose from.
+	 */
+	public static Restocked restock(ServerPlayer player, boolean all) throws ActionFailure, SQLException {
+		config();
+		ItemStack held = player.getInventory().getSelected();
+		if (held.isEmpty()) throw new ActionFailure("Hold the item you want to restock.");
+		String heldId = ItemCodec.itemId(held);
+		List<AuctionStore.Listing> matches = new ArrayList<>();
+		long variant = 0;
+		for (AuctionStore.Listing listing : WalletAuction.store().openStock(player.getStringUUID(), 50)) {
+			if (!listing.itemId().equals(heldId)) continue;
+			ItemStack template;
+			try {
+				template = decode(player.getServer(), listing);
+			} catch (ActionFailure unreadable) {
+				continue;
+			}
+			if (ItemCodec.sameItem(held, template)) matches.add(listing);
+			else variant = listing.id();
+		}
+		if (matches.isEmpty()) {
+			throw new ActionFailure(variant != 0
+				? "The held " + heldId + " is not identical to the one in your stock listing #" + variant
+					+ " (different enchantments, damage or other data)."
+				: "You have no stock listing for " + heldId + ". Create one with /wallet ah stock <price> [bundle].");
+		}
+		if (matches.size() > 1) {
+			StringBuilder choices = new StringBuilder();
+			for (AuctionStore.Listing listing : matches) {
+				choices.append(choices.length() == 0 ? "" : ", ").append('#').append(listing.id())
+					.append(" ($").append(listing.price()).append(" per x").append(listing.unitCount()).append(')');
+			}
+			throw new ActionFailure("You have " + matches.size() + " stock listings for " + heldId + ": " + choices
+				+ ". Pick one with /wallet ah restock <id>" + (all ? " all." : "."));
+		}
+		return restock(player, matches.get(0).id(), all);
+	}
+
 	/**
 	 * Adds items matching a player's stock listing to it: the held stack, or with {@code all} every matching
-	 * stack in the main inventory. Only whole bundles are taken, up to the stock cap. Returns the items added.
+	 * stack in the main inventory. Only whole bundles are taken, up to the stock cap.
 	 */
-	public static int restock(ServerPlayer player, long id, boolean all) throws ActionFailure, SQLException {
+	public static Restocked restock(ServerPlayer player, long id, boolean all) throws ActionFailure, SQLException {
 		AuctionConfig config = config();
 		AuctionStore.Listing listing = WalletAuction.store().listing(id);
 		String owner = player.getStringUUID();
@@ -221,7 +269,7 @@ public final class AuctionActions {
 		}
 		player.getInventory().setChanged();
 		player.containerMenu.broadcastChanges();
-		return count;
+		return new Restocked(id, listing.itemId(), count, listing.count() + count);
 	}
 
 	/** Closes player stock listings whose expiry passed and queues whatever stock they still hold for return. */
@@ -259,7 +307,7 @@ public final class AuctionActions {
 
 	private static String outOfStockNotice(AuctionStore.Listing listing, long millisLeft) {
 		return "Stock listing #" + listing.id() + " (" + listing.itemId() + ") is out of stock. Restock it within "
-			+ span(millisLeft) + " or it closes: /wallet ah restock " + listing.id() + " all";
+			+ span(millisLeft) + " or it closes: hold the item and run /wallet ah restock";
 	}
 
 	private static String span(long millis) {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.6
+
+- `/wallet ah restock` no longer needs a listing number: it restocks the player's own stock listing of the held item. `/wallet ah restock all` does the same with every matching stack. `/wallet ah restock <id> [all]` still works and is asked for when the player has several stock listings of the same item.
+- Restock messages name the item, the listing and the new stock, and explain why nothing was restocked: nothing held, no listing for the item, a different variant of the item, or several listings to choose from.
+
 ## 0.1.0-alpha.5
 
 - Add player stock listings: `/wallet ah stock <price> [bundle]` lists the held stack as stock sold one bundle per purchase.
