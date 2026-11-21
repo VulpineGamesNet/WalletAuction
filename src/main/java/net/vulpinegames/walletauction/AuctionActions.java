@@ -146,11 +146,16 @@ public final class AuctionActions {
 			amount, unitCount, price, ItemCodec.FORMAT, payload, expiresAt);
 	}
 
-	/** Buys at {@code expectedPrice}, the price the buyer was shown; a price changed since then buys nothing. */
-	public static AuctionStore.Purchase buy(ServerPlayer player, long id, int expectedPrice) throws ActionFailure, SQLException {
+	/**
+	 * Buys at the offer the buyer was shown: {@code expectedCount} items for {@code expectedPrice}. If the seller
+	 * changed the price or the bundle size since then, nothing is bought.
+	 */
+	public static AuctionStore.Purchase buy(ServerPlayer player, long id, int expectedPrice, int expectedCount)
+		throws ActionFailure, SQLException {
 		AuctionConfig config = config();
 		if (freeSlot(player) < 0) throw new ActionFailure("Free one inventory slot before buying.");
-		AuctionStore.Purchase purchase = WalletAuction.store().buy(id, player.getStringUUID(), expectedPrice, expiry(config));
+		AuctionStore.Purchase purchase = WalletAuction.store().buy(id, player.getStringUUID(), expectedPrice,
+			expectedCount, expiry(config));
 		deliverForListing(player, purchase.deliveryListingId());
 		AuctionStore.Listing listing = purchase.listing();
 		if (!listing.isAdminStock()) {
@@ -220,6 +225,99 @@ public final class AuctionActions {
 		String owner = player.getStringUUID();
 		AuctionStore.Listing before = WalletAuction.store().reprice(id, owner, price, owner);
 		return new Repriced(id, before.itemId(), before.price(), price, before.unitCount());
+	}
+
+	/** What a withdrawal did: how many items came out of the listing and what it still holds. */
+	public record Withdrawn(long id, String itemId, int taken, int stock, String closesIn) {
+		public String message() {
+			return "Took x" + taken + " " + itemId + " out of stock listing #" + id + " (x" + stock + " left). "
+				+ "They arrive in your inventory as slots are free."
+				+ (stock == 0 ? " The listing is now out of stock and closes in " + closesIn + " unless restocked." : "");
+		}
+	}
+
+	/** Takes items out of the player's own stock listing of the held item. {@code amount} 0 or less means all. */
+	public static Withdrawn withdraw(ServerPlayer player, int amount) throws ActionFailure, SQLException {
+		config();
+		AuctionStore.Listing listing = heldStockListing(player,
+			"Hold the item whose stock you want to take out, or use /wallet ah withdraw id <id> <amount>.",
+			"/wallet ah withdraw id <id> " + (amount > 0 ? String.valueOf(amount) : "all"));
+		return withdraw(player, listing.id(), amount);
+	}
+
+	/**
+	 * Takes {@code amount} items (a whole number of bundles; 0 or less means all) out of a player's stock listing
+	 * without closing it. They come back like any return: one delivery per stack.
+	 */
+	public static Withdrawn withdraw(ServerPlayer player, long id, int amount) throws ActionFailure, SQLException {
+		AuctionConfig config = config();
+		AuctionStore.Listing listing = ownStock(player, id);
+		if (listing.count() < 1) throw new ActionFailure("Stock listing #" + id + " is empty.");
+		int taken = amount > 0 ? amount : listing.count();
+		if (taken > listing.count()) throw new ActionFailure("Stock listing #" + id + " holds only x" + listing.count() + ".");
+		if (taken % listing.unitCount() != 0) {
+			throw new ActionFailure("Stock listing #" + id + " sells bundles of x" + listing.unitCount()
+				+ ", so the amount must be a multiple of " + listing.unitCount() + ".");
+		}
+		List<AuctionStore.Part> parts = stacks(player.getServer(), decode(player.getServer(), listing), taken);
+		WalletAuction.store().withdraw(id, listing.seller(), listing.count(), taken, parts, expiry(config));
+		deliverPending(player, 4);
+		return new Withdrawn(id, listing.itemId(), taken, listing.count() - taken, span(config.listingDurationSeconds * 1000L));
+	}
+
+	/** What a bundle change did. */
+	public record Rebundled(long id, String itemId, int oldUnit, int unit, int oldPrice, int price) {
+		public String message() {
+			return "Stock listing #" + id + " (" + itemId + ") now sells x" + unit + " for $" + price
+				+ " (was x" + oldUnit + " for $" + oldPrice + ").";
+		}
+	}
+
+	/** Changes the bundle size of the player's own stock listing of the held item. {@code price} below 1 keeps the price. */
+	public static Rebundled rebundle(ServerPlayer player, int size, int price) throws ActionFailure, SQLException {
+		config();
+		AuctionStore.Listing listing = heldStockListing(player,
+			"Hold the item whose stock listing you want to change, or use /wallet ah bundle id <id> <size> [price].",
+			"/wallet ah bundle id <id> " + size + (price > 0 ? " " + price : ""));
+		return rebundle(player, listing.id(), size, price);
+	}
+
+	/**
+	 * Changes how many items one purchase of a stock listing gives, and optionally its price for that bundle.
+	 * The stock must already be a whole number of the new bundles.
+	 */
+	public static Rebundled rebundle(ServerPlayer player, long id, int size, int price) throws ActionFailure, SQLException {
+		AuctionConfig config = config();
+		AuctionStore.Listing listing = ownStock(player, id);
+		int newPrice = price > 0 ? price : listing.price();
+		if (newPrice > config.maxPrice) throw new ActionFailure("Price must be between $1 and $" + config.maxPrice + ".");
+		ItemStack unit = decode(player.getServer(), listing);
+		if (size < 1 || size > unit.getMaxStackSize()) {
+			throw new ActionFailure("Bundle size must be between 1 and " + unit.getMaxStackSize() + " for this item.");
+		}
+		if (listing.count() % size != 0) {
+			throw new ActionFailure("Stock listing #" + id + " holds x" + listing.count() + ", which is not a whole number of x"
+				+ size + " bundles. Restock or withdraw first.");
+		}
+		unit.setCount(size);
+		byte[] payload;
+		try {
+			payload = ItemCodec.encode(player.getServer(), unit);
+		} catch (IOException error) {
+			throw new ActionFailure("Stored auction item cannot be encoded.");
+		}
+		if (payload.length > config.maxItemBytes) throw new ActionFailure("Item data exceeds server limit.");
+		WalletAuction.store().rebundle(id, listing.seller(), listing.unitCount(), listing.count(), size, newPrice, payload);
+		return new Rebundled(id, listing.itemId(), listing.unitCount(), size, listing.price(), newPrice);
+	}
+
+	/** The player's own open stock listing {@code id}, or a refusal. */
+	private static AuctionStore.Listing ownStock(ServerPlayer player, long id) throws ActionFailure, SQLException {
+		AuctionStore.Listing listing = WalletAuction.store().listing(id);
+		if (listing == null || !listing.isPlayerStock() || !listing.seller().equals(player.getStringUUID()) || !listing.isOpen()) {
+			throw new ActionFailure("You have no open stock listing #" + id + ".");
+		}
+		return listing;
 	}
 
 	/**
@@ -378,28 +476,32 @@ public final class AuctionActions {
 	/** Splits a stock listing's remaining items into stacks and closes it with one return per stack. */
 	private static void closeStock(MinecraftServer server, AuctionStore.Listing listing, String status, String action,
 	                               String actor) throws ActionFailure, SQLException {
-		List<AuctionStore.Part> parts = new ArrayList<>();
-		if (listing.count() > 0) {
-			ItemStack template = decode(server, listing);
-			int stackSize = template.getMaxStackSize();
-			byte[] fullStack = null;
-			try {
-				for (int left = listing.count(); left > 0; left -= Math.min(left, stackSize)) {
-					int size = Math.min(left, stackSize);
-					byte[] payload = size == stackSize ? fullStack : null;
-					if (payload == null) {
-						ItemStack part = template.copy();
-						part.setCount(size);
-						payload = ItemCodec.encode(server, part);
-						if (size == stackSize) fullStack = payload;
-					}
-					parts.add(new AuctionStore.Part(size, payload));
-				}
-			} catch (IOException error) {
-				throw new ActionFailure("Stored auction item cannot be encoded.");
-			}
-		}
+		List<AuctionStore.Part> parts = listing.count() > 0
+			? stacks(server, decode(server, listing), listing.count()) : new ArrayList<>();
 		WalletAuction.store().closeStock(listing.id(), listing.seller(), listing.count(), parts, status, action, actor);
+	}
+
+	/** Splits {@code count} items of {@code template} into full stacks plus a remainder, each encoded on its own. */
+	private static List<AuctionStore.Part> stacks(MinecraftServer server, ItemStack template, int count) throws ActionFailure {
+		List<AuctionStore.Part> parts = new ArrayList<>();
+		int stackSize = template.getMaxStackSize();
+		byte[] fullStack = null;
+		try {
+			for (int left = count; left > 0; left -= Math.min(left, stackSize)) {
+				int size = Math.min(left, stackSize);
+				byte[] payload = size == stackSize ? fullStack : null;
+				if (payload == null) {
+					ItemStack part = template.copy();
+					part.setCount(size);
+					payload = ItemCodec.encode(server, part);
+					if (size == stackSize) fullStack = payload;
+				}
+				parts.add(new AuctionStore.Part(size, payload));
+			}
+		} catch (IOException error) {
+			throw new ActionFailure("Stored auction item cannot be encoded.");
+		}
+		return parts;
 	}
 
 	private static ItemStack decode(MinecraftServer server, AuctionStore.Listing listing) throws ActionFailure {

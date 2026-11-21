@@ -51,6 +51,26 @@ public final class AuctionCommands {
 				.then(Commands.literal("id").then(Commands.argument("id", LongArgumentType.longArg(1))
 					.then(Commands.argument("price", IntegerArgumentType.integer(1)).executes(ctx -> price(ctx,
 						LongArgumentType.getLong(ctx, "id"), IntegerArgumentType.getInteger(ctx, "price")))))))
+			.then(Commands.literal("withdraw")
+				.then(Commands.literal("all").executes(ctx -> withdraw(ctx, 0, 0)))
+				.then(Commands.argument("amount", IntegerArgumentType.integer(1))
+					.executes(ctx -> withdraw(ctx, 0, IntegerArgumentType.getInteger(ctx, "amount"))))
+				.then(Commands.literal("id").then(Commands.argument("id", LongArgumentType.longArg(1))
+					.then(Commands.literal("all").executes(ctx -> withdraw(ctx, LongArgumentType.getLong(ctx, "id"), 0)))
+					.then(Commands.argument("amount", IntegerArgumentType.integer(1)).executes(ctx -> withdraw(ctx,
+						LongArgumentType.getLong(ctx, "id"), IntegerArgumentType.getInteger(ctx, "amount")))))))
+			.then(Commands.literal("bundle")
+				.then(Commands.argument("size", IntegerArgumentType.integer(1))
+					.executes(ctx -> bundle(ctx, 0, IntegerArgumentType.getInteger(ctx, "size"), 0))
+					.then(Commands.argument("price", IntegerArgumentType.integer(1)).executes(ctx -> bundle(ctx, 0,
+						IntegerArgumentType.getInteger(ctx, "size"), IntegerArgumentType.getInteger(ctx, "price")))))
+				.then(Commands.literal("id").then(Commands.argument("id", LongArgumentType.longArg(1))
+					.then(Commands.argument("size", IntegerArgumentType.integer(1))
+						.executes(ctx -> bundle(ctx, LongArgumentType.getLong(ctx, "id"),
+							IntegerArgumentType.getInteger(ctx, "size"), 0))
+						.then(Commands.argument("price", IntegerArgumentType.integer(1)).executes(ctx -> bundle(ctx,
+							LongArgumentType.getLong(ctx, "id"), IntegerArgumentType.getInteger(ctx, "size"),
+							IntegerArgumentType.getInteger(ctx, "price"))))))))
 			.then(Commands.literal("admin").requires(src -> src.hasPermission(2))
 				.then(Commands.literal("price").then(Commands.argument("id", LongArgumentType.longArg(1))
 					.then(Commands.argument("price", IntegerArgumentType.integer(1)).executes(AuctionCommands::priceAdmin))))
@@ -167,6 +187,32 @@ public final class AuctionCommands {
 		try {
 			AuctionActions.Repriced done = id == 0 ? AuctionActions.reprice(player, price)
 				: AuctionActions.reprice(player, id, price);
+			say(ctx, done.message());
+			return 1;
+		} catch (AuctionActions.ActionFailure error) { fail(ctx, error.getMessage()); return 0; }
+		catch (SQLException error) { return dbError(ctx, error); }
+	}
+
+	/** {@code id} 0: the stock listing of the held item. {@code amount} 0: everything in stock. */
+	private static int withdraw(CommandContext<CommandSourceStack> ctx, long id, int amount) {
+		ServerPlayer player = player(ctx);
+		if (player == null) return 0;
+		try {
+			AuctionActions.Withdrawn done = id == 0 ? AuctionActions.withdraw(player, amount)
+				: AuctionActions.withdraw(player, id, amount);
+			say(ctx, done.message());
+			return 1;
+		} catch (AuctionActions.ActionFailure error) { fail(ctx, error.getMessage()); return 0; }
+		catch (SQLException error) { return dbError(ctx, error); }
+	}
+
+	/** {@code id} 0: the stock listing of the held item. {@code price} 0: keep the price. */
+	private static int bundle(CommandContext<CommandSourceStack> ctx, long id, int size, int price) {
+		ServerPlayer player = player(ctx);
+		if (player == null) return 0;
+		try {
+			AuctionActions.Rebundled done = id == 0 ? AuctionActions.rebundle(player, size, price)
+				: AuctionActions.rebundle(player, id, size, price);
 			say(ctx, done.message());
 			return 1;
 		} catch (AuctionActions.ActionFailure error) { fail(ctx, error.getMessage()); return 0; }

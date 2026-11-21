@@ -230,17 +230,19 @@ public final class AuctionStore {
 	}
 
 	/**
-	 * {@code expectedPrice} is the price the buyer was shown: the purchase is rejected if the seller changed it
-	 * since. {@code emptyExpiresAt} becomes the expiry of a player stock listing that this purchase empties.
+	 * {@code expectedPrice} and {@code expectedCount} are the offer the buyer was shown: the purchase is rejected
+	 * if the seller changed the price or the bundle size since. {@code emptyExpiresAt} becomes the expiry of a
+	 * player stock listing that this purchase empties.
 	 */
-	public Purchase buy(long id, String buyer, int expectedPrice, long emptyExpiresAt) throws SQLException {
+	public Purchase buy(long id, String buyer, int expectedPrice, int expectedCount, long emptyExpiresAt) throws SQLException {
 		return WalletApi.withTransaction(conn -> {
 			Listing listing = listing(conn, id);
 			if (listing == null || !listing.status.equals("ACTIVE")) throw new Rejected("Listing is unavailable.");
 			if (listing.seller.equals(buyer)) throw new Rejected("You cannot buy your own listing.");
 			if (listing.expiresAt <= System.currentTimeMillis()) throw new Rejected("Listing has expired.");
-			if (listing.price != expectedPrice) {
-				throw new Rejected("The price of listing #" + id + " changed to $" + listing.price + ". Nothing was bought.");
+			if (listing.price != expectedPrice || listing.purchaseCount() != expectedCount) {
+				throw new Rejected("Listing #" + id + " changed: it now sells x" + listing.purchaseCount() + " for $"
+					+ listing.price + ". Nothing was bought.");
 			}
 			if (listing.isStock()) return buyStock(conn, listing, buyer, emptyExpiresAt);
 			try (PreparedStatement stmt = conn.prepareStatement(
@@ -349,6 +351,78 @@ public final class AuctionStore {
 			}
 			audit(conn, id, "PRICE", actor, "$" + listing.price + " -> $" + price);
 			return listing;
+		});
+	}
+
+	/**
+	 * Takes {@code amount} items out of an open player stock listing without closing it and queues them for
+	 * return, one child row and claim per part. A listing emptied this way becomes OUT_OF_STOCK and gets
+	 * {@code emptyExpiresAt}. {@code expectedCount} must still be the stock.
+	 */
+	public void withdraw(long id, String seller, int expectedCount, int amount, List<Part> parts,
+	                     long emptyExpiresAt) throws SQLException {
+		WalletApi.withTransaction(conn -> {
+			Listing listing = listing(conn, id);
+			if (listing == null || !listing.isPlayerStock() || !listing.seller.equals(seller) || !listing.isOpen()) {
+				throw new Rejected("Open stock listing #" + id + " not found.");
+			}
+			int total = 0;
+			for (Part part : parts) total += part.count();
+			if (total != amount || amount < 1) throw new SQLException("Stock withdrawal does not match listing #" + id);
+			if (amount > expectedCount) throw new Rejected("Listing changed. Try again.");
+			int remaining = expectedCount - amount;
+			long now = System.currentTimeMillis();
+			try (PreparedStatement stmt = conn.prepareStatement(
+				"UPDATE wallet_ah_listings SET item_count = ?, status = ?, expires_at = ? "
+					+ "WHERE id = ? AND seller_uuid = ? AND parent_id IS NULL AND unit_count > 0 "
+					+ "AND status IN ('ACTIVE','OUT_OF_STOCK') AND item_count = ?")) {
+				stmt.setInt(1, remaining);
+				stmt.setString(2, remaining == 0 ? "OUT_OF_STOCK" : listing.status);
+				stmt.setLong(3, remaining == 0 ? emptyExpiresAt : listing.expiresAt);
+				stmt.setLong(4, id);
+				stmt.setString(5, seller);
+				stmt.setInt(6, expectedCount);
+				if (stmt.executeUpdate() != 1) throw new Rejected("Listing changed. Try again.");
+			}
+			for (Part part : parts) {
+				createClaim(conn, insertChild(conn, listing, part.count(), "WITHDRAWN", part.payload(), null, now), seller, "RETURN");
+			}
+			audit(conn, id, "WITHDRAW", seller, "-" + amount + " parts=" + parts.size());
+			return null;
+		});
+	}
+
+	/**
+	 * Changes the bundle size, and with it the stored one-bundle item, of an open player stock listing; the price
+	 * is set in the same step. The stock must be a whole number of the new bundles. {@code expectedUnit} and
+	 * {@code expectedCount} must still describe the listing.
+	 */
+	public void rebundle(long id, String seller, int expectedUnit, int expectedCount, int unit, int price,
+	                     byte[] payload) throws SQLException {
+		WalletApi.withTransaction(conn -> {
+			Listing listing = listing(conn, id);
+			if (listing == null || !listing.isPlayerStock() || !listing.seller.equals(seller) || !listing.isOpen()) {
+				throw new Rejected("Open stock listing #" + id + " not found.");
+			}
+			if (listing.unitCount == unit && listing.price == price) {
+				throw new Rejected("Stock listing #" + id + " already sells x" + unit + " for $" + price + ".");
+			}
+			if (unit < 1 || expectedCount % unit != 0) throw new Rejected("Stock is not a whole number of x" + unit + " bundles.");
+			try (PreparedStatement stmt = conn.prepareStatement(
+				"UPDATE wallet_ah_listings SET unit_count = ?, price = ?, item_payload = ? "
+					+ "WHERE id = ? AND seller_uuid = ? AND parent_id IS NULL AND status IN ('ACTIVE','OUT_OF_STOCK') "
+					+ "AND unit_count = ? AND item_count = ?")) {
+				stmt.setInt(1, unit);
+				stmt.setInt(2, price);
+				stmt.setBytes(3, payload);
+				stmt.setLong(4, id);
+				stmt.setString(5, seller);
+				stmt.setInt(6, expectedUnit);
+				stmt.setInt(7, expectedCount);
+				if (stmt.executeUpdate() != 1) throw new Rejected("Listing changed. Try again.");
+			}
+			audit(conn, id, "BUNDLE", seller, "x" + listing.unitCount + " $" + listing.price + " -> x" + unit + " $" + price);
+			return null;
 		});
 	}
 
