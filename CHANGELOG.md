@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.1.0-alpha.8
+Versions are plain `major.minor.patch` from 0.2.0 on: a new minor for a feature, a new patch for a fix. The `-alpha.N` builds below were the pre-release line.
+
+## 0.2.0
 
 - Add `/wallet ah price <price>`: changes the per-bundle price of the player's stock listing of the held item. `/wallet ah price id <id> <price>` works for any of the player's open listings, one-stack listings included.
 - Add `/wallet ah admin price <id> <price>` for server listings.

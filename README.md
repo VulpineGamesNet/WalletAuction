@@ -48,6 +48,8 @@ The addon creates `wallet_ah_schema`, `wallet_ah_listings`, `wallet_ah_claims`, 
 
 Build Wallet first, then run this project's Gradle build. By default, the build scripts find Wallet in sibling `../Wallet`. Set `WALLET_PROJECT_DIR` to the Wallet project path when it lives elsewhere, such as `~/Projects/Wallet`. The scripts compile against the matching Wallet jar in `versions/<target>/build/libs`. The addon jar does not bundle Wallet.
 
+The version is `mod.version` in `stonecutter.properties.toml`; `mod.channel_tag` stays empty for a normal release. Build jars that go on a server with `MOD_IS_RELEASE=true ./gradlew build`, which names them `walletauction-<version>-<loader>+<minecraft>.jar`. Without that variable the build appends `-SNAPSHOT`.
+
 ## DeceasedCraft deployment
 
 The Forge 1.20.1 chest GUI build is live on DC since 2026-10-13 with Wallet alpha.2. WalletPlots was removed from DC that day. WalletAuction uses Wallet's `s6_wallet` database. Alpha.4 added server listings (SHA-256 `937962b67353b2314c78ad8c7adfead677fdb125bd5b4bf07f98b6c506ca1343`); the schema upgraded from 2 to 3. The live database and alpha.3 jar were backed up under `/var/tmp/dc-wallet-auction-admin-20261013/` on the DC host. Staging fake players exercised repeated infinite purchases, finite partial stock, server-wallet payments, unique delivery records, cancellation, failed-payment rollback, full-inventory behavior, expiration without virtual returns, and the existing player sale path. Live RCON confirmed the admin command is registered and the existing listing survived the upgrade. A real client still needs a visual check of the chest layout and tooltips.
