@@ -157,7 +157,7 @@ public final class AuctionMenu extends AbstractContainerMenu {
 			boolean own = listing.seller().equals(owner.getStringUUID());
 			if (slot == 51) {
 				if (!own || !listing.isPlayerStock()) return;
-				tell(owner, AuctionActions.restock(owner, selectedId, true).message());
+				tell(owner, AuctionActions.restock(owner, selectedId, 0).message());
 				render();
 				return;
 			}

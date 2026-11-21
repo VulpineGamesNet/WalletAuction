@@ -37,11 +37,14 @@ public final class AuctionCommands {
 				.then(Commands.argument("bundle", IntegerArgumentType.integer(1)).executes(ctx -> stock(ctx,
 					IntegerArgumentType.getInteger(ctx, "price"), IntegerArgumentType.getInteger(ctx, "bundle"))))))
 			.then(Commands.literal("restock")
-				.executes(ctx -> restock(ctx, 0, false))
-				.then(Commands.literal("all").executes(ctx -> restock(ctx, 0, true)))
-				.then(Commands.argument("id", LongArgumentType.longArg(1))
-					.executes(ctx -> restock(ctx, LongArgumentType.getLong(ctx, "id"), false))
-					.then(Commands.literal("all").executes(ctx -> restock(ctx, LongArgumentType.getLong(ctx, "id"), true)))))
+				.executes(ctx -> restock(ctx, 0, 0))
+				.then(Commands.literal("all").executes(ctx -> restock(ctx, 0, 0)))
+				.then(Commands.argument("amount", IntegerArgumentType.integer(1))
+					.executes(ctx -> restock(ctx, 0, IntegerArgumentType.getInteger(ctx, "amount"))))
+				.then(Commands.literal("id").then(Commands.argument("id", LongArgumentType.longArg(1))
+					.executes(ctx -> restock(ctx, LongArgumentType.getLong(ctx, "id"), 0))
+					.then(Commands.argument("amount", IntegerArgumentType.integer(1)).executes(ctx -> restock(ctx,
+						LongArgumentType.getLong(ctx, "id"), IntegerArgumentType.getInteger(ctx, "amount")))))))
 			.then(Commands.literal("admin").requires(src -> src.hasPermission(2))
 				.then(Commands.literal("sell").then(Commands.argument("price", IntegerArgumentType.integer(1))
 					.then(Commands.argument("amount", IntegerArgumentType.integer(0))
@@ -133,13 +136,16 @@ public final class AuctionCommands {
 		catch (SQLException error) { return dbError(ctx, error); }
 	}
 
-	/** {@code id} 0 means: restock the player's own listing of the item they hold. */
-	private static int restock(CommandContext<CommandSourceStack> ctx, long id, boolean all) {
+	/**
+	 * {@code id} 0 means: restock the player's own listing of the item they hold. {@code amount} 0 means:
+	 * every matching item they carry; otherwise that many items from the held stack.
+	 */
+	private static int restock(CommandContext<CommandSourceStack> ctx, long id, int amount) {
 		ServerPlayer player = player(ctx);
 		if (player == null) return 0;
 		try {
-			AuctionActions.Restocked done = id == 0 ? AuctionActions.restock(player, all)
-				: AuctionActions.restock(player, id, all);
+			AuctionActions.Restocked done = id == 0 ? AuctionActions.restock(player, amount)
+				: AuctionActions.restock(player, id, amount);
 			say(ctx, done.message());
 			return 1;
 		} catch (AuctionActions.ActionFailure error) { fail(ctx, error.getMessage()); return 0; }

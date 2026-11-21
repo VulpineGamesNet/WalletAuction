@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.7
+
+- `/wallet ah restock` now takes every matching stack the player carries by default.
+- `/wallet ah restock <amount>` takes exactly that many items from the held stack; the amount must be a whole number of bundles.
+- The listing number moved behind a keyword: `/wallet ah restock id <id> [amount]`. A bare number after `restock` is now an item amount, not a listing number.
+
 ## 0.1.0-alpha.6
 
 - `/wallet ah restock` no longer needs a listing number: it restocks the player's own stock listing of the held item. `/wallet ah restock all` does the same with every matching stack. `/wallet ah restock <id> [all]` still works and is asked for when the player has several stock listings of the same item.

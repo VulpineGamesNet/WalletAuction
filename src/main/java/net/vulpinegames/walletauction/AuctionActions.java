@@ -187,8 +187,9 @@ public final class AuctionActions {
 	/**
 	 * Restocks the player's own stock listing of the item they hold, so no listing number is needed. Fails
 	 * with an explanation when they hold nothing, have no listing for it, or have several to choose from.
+	 * {@code amount} is as in {@link #restock(ServerPlayer, long, int)}.
 	 */
-	public static Restocked restock(ServerPlayer player, boolean all) throws ActionFailure, SQLException {
+	public static Restocked restock(ServerPlayer player, int amount) throws ActionFailure, SQLException {
 		config();
 		ItemStack held = player.getInventory().getSelected();
 		if (held.isEmpty()) throw new ActionFailure("Hold the item you want to restock.");
@@ -219,16 +220,18 @@ public final class AuctionActions {
 					.append(" ($").append(listing.price()).append(" per x").append(listing.unitCount()).append(')');
 			}
 			throw new ActionFailure("You have " + matches.size() + " stock listings for " + heldId + ": " + choices
-				+ ". Pick one with /wallet ah restock <id>" + (all ? " all." : "."));
+				+ ". Pick one with /wallet ah restock id <id>" + (amount > 0 ? " " + amount + "." : "."));
 		}
-		return restock(player, matches.get(0).id(), all);
+		return restock(player, matches.get(0).id(), amount);
 	}
 
 	/**
-	 * Adds items matching a player's stock listing to it: the held stack, or with {@code all} every matching
-	 * stack in the main inventory. Only whole bundles are taken, up to the stock cap.
+	 * Adds items matching a player's stock listing to it. With {@code amount} 0 or less it takes every matching
+	 * stack in the main inventory, in whole bundles, up to the stock cap. A positive {@code amount} takes exactly
+	 * that many items from the held stack and must be a whole number of bundles.
 	 */
-	public static Restocked restock(ServerPlayer player, long id, boolean all) throws ActionFailure, SQLException {
+	public static Restocked restock(ServerPlayer player, long id, int amount) throws ActionFailure, SQLException {
+		boolean all = amount <= 0;
 		AuctionConfig config = config();
 		AuctionStore.Listing listing = WalletAuction.store().listing(id);
 		String owner = player.getStringUUID();
@@ -253,10 +256,24 @@ public final class AuctionActions {
 				: "Hold the same item as stock listing #" + id + ".");
 		}
 		int room = maxStock - listing.count();
-		int count = Math.min(available, room) / bundle * bundle;
-		if (count < 1) {
-			throw new ActionFailure(room < bundle ? "Stock listing #" + id + " is full (x" + maxStock + ")."
-				: "You need at least x" + bundle + " to add a bundle to stock listing #" + id + ".");
+		String full = "Stock listing #" + id + " is full (x" + maxStock + ").";
+		int count;
+		if (all) {
+			count = Math.min(available, room) / bundle * bundle;
+			if (count < 1) {
+				throw new ActionFailure(room < bundle ? full
+					: "You need at least x" + bundle + " to add a bundle to stock listing #" + id + ".");
+			}
+		} else {
+			if (amount > available) throw new ActionFailure("You hold only x" + available + " of that item.");
+			if (amount % bundle != 0) {
+				throw new ActionFailure("Stock listing #" + id + " sells bundles of x" + bundle
+					+ ", so the amount must be a multiple of " + bundle + ".");
+			}
+			if (amount > room) {
+				throw new ActionFailure(room < bundle ? full : "Stock listing #" + id + " has room for only x" + room + ".");
+			}
+			count = amount;
 		}
 		// The stock is credited before the stacks shrink, in the same tick: a rejected update takes nothing.
 		WalletAuction.store().restock(id, owner, count, maxStock, expiry(config));
