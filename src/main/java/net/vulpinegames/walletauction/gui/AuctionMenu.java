@@ -37,6 +37,8 @@ public final class AuctionMenu extends AbstractContainerMenu {
 	private AuctionStore.Sort sort = AuctionStore.Sort.NEWEST;
 	private int page = 1;
 	private long selectedId;
+	/** Price last drawn on the open listing page; a purchase only goes through at this price. */
+	private int shownPrice;
 	private boolean hasNext;
 
 	public static void open(ServerPlayer player) {
@@ -165,7 +167,7 @@ public final class AuctionMenu extends AbstractContainerMenu {
 				AuctionActions.cancel(owner, selectedId);
 				tell(owner, "Cancelled listing #" + selectedId + ".");
 			} else {
-				AuctionStore.Purchase bought = AuctionActions.buy(owner, selectedId);
+				AuctionStore.Purchase bought = AuctionActions.buy(owner, selectedId, shownPrice);
 				tell(owner, "Bought x" + bought.count() + " from listing #" + selectedId
 					+ " for $" + bought.listing().price() + ".");
 				// Stock that is not exhausted stays open, so the buyer can click again for another bundle.
@@ -267,6 +269,7 @@ public final class AuctionMenu extends AbstractContainerMenu {
 		if (listing == null) {
 			display.setItem(22, GuiItems.button(Items.BARRIER, "Listing not found"));
 		} else {
+			shownPrice = listing.price();
 			display.setItem(13, listingIcon(listing));
 			display.setItem(20, GuiItems.button(Items.PLAYER_HEAD, "Seller",
 				WalletApi.playerName(owner.getServer(), listing.seller())));

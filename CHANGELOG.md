@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.8
+
+- Add `/wallet ah price <price>`: changes the per-bundle price of the player's stock listing of the held item. `/wallet ah price id <id> <price>` works for any of the player's open listings, one-stack listings included.
+- Add `/wallet ah admin price <id> <price>` for server listings.
+- A purchase now only goes through at the price the buyer was shown; if the seller changed it in between, nothing is bought and the menu shows the new price.
+
 ## 0.1.0-alpha.7
 
 - `/wallet ah restock` now takes every matching stack the player carries by default.

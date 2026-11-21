@@ -229,13 +229,19 @@ public final class AuctionStore {
 		});
 	}
 
-	/** {@code emptyExpiresAt} becomes the expiry of a player stock listing that this purchase empties. */
-	public Purchase buy(long id, String buyer, long emptyExpiresAt) throws SQLException {
+	/**
+	 * {@code expectedPrice} is the price the buyer was shown: the purchase is rejected if the seller changed it
+	 * since. {@code emptyExpiresAt} becomes the expiry of a player stock listing that this purchase empties.
+	 */
+	public Purchase buy(long id, String buyer, int expectedPrice, long emptyExpiresAt) throws SQLException {
 		return WalletApi.withTransaction(conn -> {
 			Listing listing = listing(conn, id);
 			if (listing == null || !listing.status.equals("ACTIVE")) throw new Rejected("Listing is unavailable.");
 			if (listing.seller.equals(buyer)) throw new Rejected("You cannot buy your own listing.");
 			if (listing.expiresAt <= System.currentTimeMillis()) throw new Rejected("Listing has expired.");
+			if (listing.price != expectedPrice) {
+				throw new Rejected("The price of listing #" + id + " changed to $" + listing.price + ". Nothing was bought.");
+			}
 			if (listing.isStock()) return buyStock(conn, listing, buyer, emptyExpiresAt);
 			try (PreparedStatement stmt = conn.prepareStatement(
 				"UPDATE wallet_ah_listings SET status = 'SOLD', buyer_uuid = ?, completed_at = ? WHERE id = ? AND status = 'ACTIVE' AND expires_at > ?")) {
@@ -319,6 +325,31 @@ public final class AuctionStore {
 				return keys.getLong(1);
 			}
 		}
+	}
+
+	/**
+	 * Sets a new price on an open listing of {@code seller} (a lot, or the per-bundle price of a stock listing;
+	 * {@link #SERVER_UUID} for a server listing). Returns the listing as it was before the change.
+	 */
+	public Listing reprice(long id, String seller, int price, String actor) throws SQLException {
+		return WalletApi.withTransaction(conn -> {
+			Listing listing = listing(conn, id);
+			if (listing == null || listing.parentId != 0 || !listing.seller.equals(seller) || !listing.isOpen()) {
+				throw new Rejected("Open listing #" + id + " not found.");
+			}
+			if (listing.price == price) throw new Rejected("Listing #" + id + " already costs $" + price + ".");
+			try (PreparedStatement stmt = conn.prepareStatement(
+				"UPDATE wallet_ah_listings SET price = ? WHERE id = ? AND seller_uuid = ? AND parent_id IS NULL "
+					+ "AND status IN ('ACTIVE','OUT_OF_STOCK') AND price = ?")) {
+				stmt.setInt(1, price);
+				stmt.setLong(2, id);
+				stmt.setString(3, seller);
+				stmt.setInt(4, listing.price);
+				if (stmt.executeUpdate() != 1) throw new Rejected("Listing changed. Try again.");
+			}
+			audit(conn, id, "PRICE", actor, "$" + listing.price + " -> $" + price);
+			return listing;
+		});
 	}
 
 	/** Adds {@code count} items to a player's stock listing, reopens it if it was empty and replaces its expiry. */

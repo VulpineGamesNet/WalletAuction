@@ -146,10 +146,11 @@ public final class AuctionActions {
 			amount, unitCount, price, ItemCodec.FORMAT, payload, expiresAt);
 	}
 
-	public static AuctionStore.Purchase buy(ServerPlayer player, long id) throws ActionFailure, SQLException {
+	/** Buys at {@code expectedPrice}, the price the buyer was shown; a price changed since then buys nothing. */
+	public static AuctionStore.Purchase buy(ServerPlayer player, long id, int expectedPrice) throws ActionFailure, SQLException {
 		AuctionConfig config = config();
 		if (freeSlot(player) < 0) throw new ActionFailure("Free one inventory slot before buying.");
-		AuctionStore.Purchase purchase = WalletAuction.store().buy(id, player.getStringUUID(), expiry(config));
+		AuctionStore.Purchase purchase = WalletAuction.store().buy(id, player.getStringUUID(), expectedPrice, expiry(config));
 		deliverForListing(player, purchase.deliveryListingId());
 		AuctionStore.Listing listing = purchase.listing();
 		if (!listing.isAdminStock()) {
@@ -191,8 +192,44 @@ public final class AuctionActions {
 	 */
 	public static Restocked restock(ServerPlayer player, int amount) throws ActionFailure, SQLException {
 		config();
+		AuctionStore.Listing listing = heldStockListing(player, "Hold the item you want to restock.",
+			"/wallet ah restock id <id>" + (amount > 0 ? " " + amount : ""));
+		return restock(player, listing.id(), amount);
+	}
+
+	/** What a price change did. {@code unit} is the bundle size of a stock listing, 0 for a lot sold whole. */
+	public record Repriced(long id, String itemId, int oldPrice, int price, int unit) {
+		public String message() {
+			return (unit > 0 ? "Stock listing #" : "Listing #") + id + " (" + itemId + ") now costs $" + price
+				+ (unit > 0 ? " per x" + unit : "") + " (was $" + oldPrice + ").";
+		}
+	}
+
+	/** Changes the per-bundle price of the player's own stock listing of the item they hold. */
+	public static Repriced reprice(ServerPlayer player, int price) throws ActionFailure, SQLException {
+		priced(price);
+		AuctionStore.Listing listing = heldStockListing(player,
+			"Hold the item whose stock listing you want to reprice, or use /wallet ah price id <id> <price>.",
+			"/wallet ah price id <id> " + price);
+		return reprice(player, listing.id(), price);
+	}
+
+	/** Changes the price of one of the player's own open listings: a lot, or a stock listing's bundle price. */
+	public static Repriced reprice(ServerPlayer player, long id, int price) throws ActionFailure, SQLException {
+		priced(price);
+		String owner = player.getStringUUID();
+		AuctionStore.Listing before = WalletAuction.store().reprice(id, owner, price, owner);
+		return new Repriced(id, before.itemId(), before.price(), price, before.unitCount());
+	}
+
+	/**
+	 * The player's own open stock listing that holds the item in their hand. {@code emptyHand} is the refusal
+	 * for an empty hand; {@code pick} is the command to suggest when several listings hold that item.
+	 */
+	private static AuctionStore.Listing heldStockListing(ServerPlayer player, String emptyHand, String pick)
+		throws ActionFailure, SQLException {
 		ItemStack held = player.getInventory().getSelected();
-		if (held.isEmpty()) throw new ActionFailure("Hold the item you want to restock.");
+		if (held.isEmpty()) throw new ActionFailure(emptyHand);
 		String heldId = ItemCodec.itemId(held);
 		List<AuctionStore.Listing> matches = new ArrayList<>();
 		long variant = 0;
@@ -220,9 +257,9 @@ public final class AuctionActions {
 					.append(" ($").append(listing.price()).append(" per x").append(listing.unitCount()).append(')');
 			}
 			throw new ActionFailure("You have " + matches.size() + " stock listings for " + heldId + ": " + choices
-				+ ". Pick one with /wallet ah restock id <id>" + (amount > 0 ? " " + amount + "." : "."));
+				+ ". Pick one with " + pick + ".");
 		}
-		return restock(player, matches.get(0).id(), amount);
+		return matches.get(0);
 	}
 
 	/**

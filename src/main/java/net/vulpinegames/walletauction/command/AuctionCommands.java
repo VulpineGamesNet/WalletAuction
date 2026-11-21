@@ -45,7 +45,15 @@ public final class AuctionCommands {
 					.executes(ctx -> restock(ctx, LongArgumentType.getLong(ctx, "id"), 0))
 					.then(Commands.argument("amount", IntegerArgumentType.integer(1)).executes(ctx -> restock(ctx,
 						LongArgumentType.getLong(ctx, "id"), IntegerArgumentType.getInteger(ctx, "amount")))))))
+			.then(Commands.literal("price")
+				.then(Commands.argument("price", IntegerArgumentType.integer(1))
+					.executes(ctx -> price(ctx, 0, IntegerArgumentType.getInteger(ctx, "price"))))
+				.then(Commands.literal("id").then(Commands.argument("id", LongArgumentType.longArg(1))
+					.then(Commands.argument("price", IntegerArgumentType.integer(1)).executes(ctx -> price(ctx,
+						LongArgumentType.getLong(ctx, "id"), IntegerArgumentType.getInteger(ctx, "price")))))))
 			.then(Commands.literal("admin").requires(src -> src.hasPermission(2))
+				.then(Commands.literal("price").then(Commands.argument("id", LongArgumentType.longArg(1))
+					.then(Commands.argument("price", IntegerArgumentType.integer(1)).executes(AuctionCommands::priceAdmin))))
 				.then(Commands.literal("sell").then(Commands.argument("price", IntegerArgumentType.integer(1))
 					.then(Commands.argument("amount", IntegerArgumentType.integer(0))
 						.executes(ctx -> adminSell(ctx, IntegerArgumentType.getInteger(ctx, "price"),
@@ -150,6 +158,36 @@ public final class AuctionCommands {
 			return 1;
 		} catch (AuctionActions.ActionFailure error) { fail(ctx, error.getMessage()); return 0; }
 		catch (SQLException error) { return dbError(ctx, error); }
+	}
+
+	/** {@code id} 0 means: the player's own stock listing of the item they hold. */
+	private static int price(CommandContext<CommandSourceStack> ctx, long id, int price) {
+		ServerPlayer player = player(ctx);
+		if (player == null) return 0;
+		try {
+			AuctionActions.Repriced done = id == 0 ? AuctionActions.reprice(player, price)
+				: AuctionActions.reprice(player, id, price);
+			say(ctx, done.message());
+			return 1;
+		} catch (AuctionActions.ActionFailure error) { fail(ctx, error.getMessage()); return 0; }
+		catch (SQLException error) { return dbError(ctx, error); }
+	}
+
+	private static int priceAdmin(CommandContext<CommandSourceStack> ctx) {
+		if (!ready(ctx)) return 0;
+		long id = LongArgumentType.getLong(ctx, "id");
+		int price = IntegerArgumentType.getInteger(ctx, "price");
+		if (price > WalletAuction.config().maxPrice) {
+			fail(ctx, "Price must be between $1 and $" + WalletAuction.config().maxPrice + ".");
+			return 0;
+		}
+		try {
+			AuctionStore.Listing before = WalletAuction.store().reprice(id, AuctionStore.SERVER_UUID, price,
+				ctx.getSource().getTextName());
+			say(ctx, "Server auction #" + id + " now costs $" + price + " per x" + before.purchaseCount()
+				+ " (was $" + before.price() + ").");
+			return 1;
+		} catch (SQLException error) { return dbError(ctx, error); }
 	}
 
 	private static int adminSell(CommandContext<CommandSourceStack> ctx, int price, int amount, int partial) {
