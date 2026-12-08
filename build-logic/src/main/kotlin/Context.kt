@@ -43,12 +43,14 @@ class Context(
 			)
 		}
 	}
+	// Feeds CurseForge's "Client" tag, which tells players to install the mod on their client.
+	// A server_only mod still runs in singleplayer (integrated server), but no player needs it.
 	val environmentPhysicalClient: Boolean by lazy {
 		when (environment) {
-			ModrinthEnvironment.DEDICATED_SERVER_ONLY -> false
+			ModrinthEnvironment.DEDICATED_SERVER_ONLY,
+			ModrinthEnvironment.SERVER_ONLY -> false
 
 			ModrinthEnvironment.CLIENT_ONLY,
-			ModrinthEnvironment.SERVER_ONLY,
 			ModrinthEnvironment.CLIENT_AND_SERVER,
 			ModrinthEnvironment.SERVER_ONLY_CLIENT_OPTIONAL,
 			ModrinthEnvironment.CLIENT_ONLY_SERVER_OPTIONAL,
@@ -98,6 +100,13 @@ class Context(
 	val publishAdditionalVersions: List<String> by lazy {
 		project.sc.properties.rawOrNull("publish", "additionalVersions")?.to<List<String>>().orEmpty()
 	}
+
+	/** Loaders publishMods uploads; unset = every loader. */
+	val publishLoaders: List<String>? by lazy {
+		project.sc.properties.rawOrNull("publish", "loaders")?.to<List<String>>()
+	}
+
+	val publishesThisLoader: Boolean by lazy { publishLoaders?.contains(loader.id) ?: true }
 
 	val javaVersion: JavaVersion by lazy {
 		when {

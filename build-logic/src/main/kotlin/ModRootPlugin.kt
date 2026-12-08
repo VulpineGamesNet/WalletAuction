@@ -18,7 +18,7 @@ class ModRootPlugin : Plugin<Project> {
 			extensions.configure<ModPublishExtension>("publishMods") {
 				dryRun = envTrue("PUB_DRY_RUN") || !envTrue("PUB_GITHUB_ENABLE")
 				version = modVersion
-				changelog.set(changelogText)
+				changelog.set(latestChangelogSection(changelogText))
 				type = releaseTypeFromChannelTag(channelTag)
 				if (envTrue("PUB_GITHUB_ENABLE")) {
 					github {

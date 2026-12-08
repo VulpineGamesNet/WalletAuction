@@ -23,7 +23,8 @@ platform {
 			fabricLikeVersionRange = prop("deps.minecraft")
 		}
 		required("wallet") {
-			fabricLikeVersionRange = ">=0.0.0"
+			curseforge = "wallet-economy" // CurseForge project "Wallet Economy"
+			fabricLikeVersionRange = ">=0.1.0"
 		}
 		required("fabric-api") {
 			slug("fabric-api")

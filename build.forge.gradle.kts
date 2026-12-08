@@ -20,7 +20,8 @@ platform {
 			forgeLikeVersionRange = prop("deps.minecraft")
 		}
 		required("wallet") {
-			forgeLikeVersionRange.set("[0.1.0-alpha.2,)")
+			curseforge = "wallet-economy" // CurseForge project "Wallet Economy"
+			forgeLikeVersionRange.set("[0.1.0,)")
 		}
 		required("forge") {
 			forgeLikeVersionRange.set("[1,)")
