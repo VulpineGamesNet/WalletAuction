@@ -77,7 +77,7 @@ fun Project.configureModPublishing(ctx: Context) {
 		additionalFiles.from(srcJarTask.flatMap(Jar::getArchiveFile))
 		type = releaseType
 		version = ctx.fullVersion
-		changelog.set(rootProject.file("CHANGELOG.md").readText())
+		changelog.set(latestChangelogSection(rootProject.file("CHANGELOG.md").readText()))
 		modLoaders.add(ctx.loader.id)
 
 		displayName =
@@ -97,9 +97,36 @@ fun Project.configureModPublishing(ctx: Context) {
 			}
 		}
 
-		modrinth(ctx, ctx.publishAdditionalVersions, mrStaging, modrinthAccessToken)
-		if (!mrStaging) curseforge(ctx, ctx.publishAdditionalVersions, curseforgeAccessToken)
+		// Each platform is set up only when its project ID is set, so publishing to CurseForge
+		// alone (or Modrinth alone) works, and loaders left out of publish.loaders upload nothing.
+		if (ctx.publishesThisLoader) {
+			if (!env("PUB_MODRINTH_PROJECT_ID").isNullOrBlank()) {
+				modrinth(ctx, ctx.publishAdditionalVersions, mrStaging, modrinthAccessToken)
+			}
+			if (!env("PUB_CURSEFORGE_PROJECT_ID").isNullOrBlank()) {
+				curseforge(ctx, ctx.publishAdditionalVersions, curseforgeAccessToken)
+			}
+		}
 	}
+
+	// ModRootPlugin chains these tasks across every version (stonecutter.tasks.order), which
+	// needs them to exist in each one, including versions that upload nowhere.
+	for (name in listOf("publishModrinth", "publishCurseforge")) {
+		if (name !in tasks.names) tasks.register(name) { group = "publishing" }
+	}
+}
+
+/**
+ * The newest release's notes: the first "## " section of CHANGELOG.md, without its heading
+ * (the upload already carries the version). Falls back to the whole file if there is none.
+ */
+fun latestChangelogSection(changelog: String): String {
+	val lines = changelog.lines()
+	val start = lines.indexOfFirst { it.startsWith("## ") }
+	if (start < 0) return changelog.trim()
+	val end = lines.drop(start + 1).indexOfFirst { it.startsWith("## ") }
+		.let { if (it < 0) lines.size else start + 1 + it }
+	return lines.subList(start + 1, end).joinToString("\n").trim()
 }
 
 private fun ModPublishExtension.modrinth(

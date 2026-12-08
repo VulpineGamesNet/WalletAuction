@@ -44,16 +44,16 @@ jobs:
           fi
           echo "✓ Tag matches version."
 
-      - name: Prepare git-cliff
+      # The upload's notes are the first "## " section of CHANGELOG.md, so it must be this release's.
+      - name: Check changelog has this version on top
         run: |
-          REPO_URL="https://github.com/${{ github.repository }}"
-          sed -i "s|%%%repo_url%%%|${REPO_URL}|g" cliff.toml
-
-      - name: Generate changelog with git-cliff
-        uses: orhun/git-cliff-action@v4
-        with:
-          args: --latest --strip header --output CHANGELOG.md
-          version: 'v2.13.1'
+          TAG="${GITHUB_REF_NAME#v}"
+          FIRST=$(grep -m1 '^## ' CHANGELOG.md | sed 's/^## //' | tr -d '\r')
+          if [[ "$FIRST" != "$TAG" ]]; then
+            echo "::error::CHANGELOG.md starts with '## $FIRST', expected '## $TAG'."
+            exit 1
+          fi
+          echo "✓ CHANGELOG.md starts with $TAG."
 
       - name: Setup JDK
         uses: actions/setup-java@v4
@@ -69,7 +69,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: VulpineGamesNet/Wallet
-          ref: c1e37f4884cbe859894eadb647494fad5238a446
+          ref: db451cb1b8933e7149e3cbb396413172c1eb1358
           path: wallet-dep
           fetch-depth: 1
 

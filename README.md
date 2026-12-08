@@ -6,7 +6,7 @@ WalletAuction is a separate marketplace addon for [Wallet](../Wallet). It adds `
 
 - Minecraft 1.20.1, Forge 47.4.0 (DC target)
 - Minecraft 1.21.1, NeoForge 21.1.213 (ATM10 target)
-- Wallet 0.1.0-alpha.2 or later for the same Minecraft and loader target
+- Wallet 0.1.0 or later for the same Minecraft and loader target
 
 Install the matching Wallet and WalletAuction jars on the server. `/wallet ah` opens a six-row vanilla chest menu with item icons, listing details, sorting, paging, balance, buying, and cancellation. Clients do not need a WalletAuction jar or resource pack. Keep separate database backups for each Minecraft version; item formats are version tagged and cannot be moved between 1.20.1 and 1.21.1.
 

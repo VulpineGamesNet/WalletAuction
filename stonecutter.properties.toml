@@ -12,10 +12,13 @@ mod.inception_year = "2026"
 mod.license.name = "MIT"
 mod.license.url = "https://opensource.org/licenses/MIT"
 mod.license.dist = "repo"
-mod.environment = "client_and_server"
+mod.environment = "server_only"
 mod.sources_url = "https://github.com/VulpineGamesNet/WalletAuction"
 mod.homepage_url = "https://github.com/VulpineGamesNet/WalletAuction"
 mod.issues_url = "https://github.com/VulpineGamesNet/WalletAuction/issues"
+
+# Loaders that publishMods uploads to CurseForge/Modrinth. The others still build.
+publish.loaders = ["forge", "neoforge"]
 
 [[mod.pom.developers]]
 id = "vulpinegames"

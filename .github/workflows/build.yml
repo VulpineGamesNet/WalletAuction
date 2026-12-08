@@ -18,7 +18,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: VulpineGamesNet/Wallet
-          ref: c1e37f4884cbe859894eadb647494fad5238a446
+          ref: db451cb1b8933e7149e3cbb396413172c1eb1358
           path: wallet-dep
           fetch-depth: 1
 
